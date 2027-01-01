@@ -857,16 +857,20 @@ Found Catalog::find(const Filters &filters, IndexReader *index, const IndexSearc
     const auto matching = [&](const Filters &some) {
         return index ? matchInRead(some, *index, wanted, {most, 0, false}, error) : matchByDate(some, stopped, error);
     };
-    if (!isAroundTowns(filters))
-        return {matching(filters), {}};
     Found out;
     Filters own = filters;
-    own.around.clear();
-    if (!filters.towns.isEmpty()) {
+    const bool aroundTowns = isAroundTowns(filters);
+    if (aroundTowns)
+        own.around.clear();
+    if (!aroundTowns || !filters.towns.isEmpty()) {
         out.photos = matching(own);
+        if (error->isEmpty() && index)
+            out.partial = partialInRead(own, *index, wanted, {most, 0, false}, error);
         if (!error->isEmpty())
             return {};
     }
+    if (!aroundTowns)
+        return out;
     const Filters near = nearbyOf(filters, [&] {
         if (!index || out.photos.total <= out.photos.photos.size())
             return out.photos;
@@ -1325,6 +1329,20 @@ Matches Catalog::match(const Filters &filters, IndexReader &index, const IndexSe
     return matchInRead(filters, index, wanted, {most, 0, false}, error);
 }
 
+// What is left of a page for the photos that come after these, and those at their end.
+static Page after(const Matches &matches, Page page) {
+    page.offset = int(std::max<qsizetype>(0, page.offset - matches.total));
+    page.limit -= int(matches.photos.size());
+    return page;
+}
+
+static void append(const Matches &more, Matches *to) {
+    to->photos += more.photos;
+    to->total += more.total;
+    to->aboveFloor += more.aboveFloor;
+    to->weakPeople = more.weakPeople; // of the people, whatever the words: each part has the same
+}
+
 Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const IndexSearch &wanted, const Page &page, QString *error) {
     const auto indexFailed = [&] {
         *error = index.failure().message;
@@ -1368,7 +1386,7 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
             out.weakPeople = faces.weak;
         }
         QVector<IndexReader::TextMatch> texts;
-        if (byWords && !index.findText(wanted.words, &texts))
+        if (byWords && !index.findText(wanted.words, &texts, wanted.part))
             return indexFailed();
         if (byWords && byPeople)
             faces.photos.index();
@@ -1411,7 +1429,7 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
         const Row &row = allowed[size_t(at)];
         out.photos.append({row.rowid, toString(keys.source(at)), toString(keys.id(at)), score, {},
                            byPeople ? std::optional(IndexReader::rounded(row.found.person)) : std::nullopt,
-                           row.found.textRow != 0 ? row.found.textRow : textRow});
+                           row.found.textRow != 0 ? row.found.textRow : textRow, wanted.part != IndexReader::TextPart::Exact});
     };
     const qsizetype end = qsizetype(page.offset) + page.limit;
     if (ranked) {
@@ -1443,9 +1461,30 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
     return out;
 }
 
+Matches Catalog::partialInRead(const Filters &filters, IndexReader &index, const IndexSearch &wanted, const Page &page, QString *error) {
+    Matches out;
+    for (const IndexReader::TextPart part : index.partialParts(wanted.words)) {
+        IndexSearch some = wanted;
+        some.part = part;
+        const Matches found = matchInRead(filters, index, some, after(out, page), error);
+        if (!error->isEmpty())
+            return {};
+        append(found, &out);
+    }
+    return out;
+}
+
 QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReader &index, const IndexSearch &wanted, QString *error) {
     const ReadTransaction transaction(*m_db);
     Matches matches = matchInRead(filters, index, wanted, page, error);
+    const bool foundGood = matches.aboveFloor > 0; // none is below a least score that is higher
+    const bool hasPartial = error->isEmpty() && !index.partialParts(wanted.words).isEmpty();
+    qsizetype partial = 0;
+    if (hasPartial) {
+        const Matches more = partialInRead(filters, index, wanted, after(matches, page), error);
+        partial = more.total;
+        append(more, &matches);
+    }
     // Only for this page: with a common word it takes longer than the search. Without words, what is written in the
     // photo is shown when it raised its score (#594).
     const bool byWords = !wanted.words.isEmpty();
@@ -1453,7 +1492,7 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReade
         if (!byWords && (wanted.description.isEmpty() || photo.textRow <= 0))
             continue;
         QString text;
-        if (!(byWords ? index.textAround(wanted.words, photo.textRow, &text) : index.evidenceAround(wanted.description, photo.textRow, &text))) {
+        if (!(byWords ? index.textAround(wanted.words, photo.textRow, &text, photo.partial) : index.evidenceAround(wanted.description, photo.textRow, &text))) {
             *error = index.failure().message;
             return {};
         }
@@ -1463,6 +1502,8 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReade
     if (!error->isEmpty())
         return {};
     QJsonObject out = pageOf(matches, page, wanted.vector.isEmpty() && !wanted.surestFirst && !wanted.bestTextFirst, error);
+    if (hasPartial)
+        out.insert(QStringLiteral("partial_total"), qint64(partial));
     if (!wanted.description.isEmpty())
         out.insert(QStringLiteral("above_floor_total"), qint64(matches.aboveFloor));
     if (!matches.weakPeople.isEmpty() && !matches.photos.isEmpty())
@@ -1494,8 +1535,6 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReade
             return {};
         others.noLocation = filters.noLocation;
     }
-    // The first photo has the best score: one of the same moment as a better one only moves down.
-    const bool foundGood = !matches.photos.isEmpty() && *matches.photos.first().score >= *good.minScore;
     if ((placed || filters.from.isValid() || filters.to.isValid()) && !foundGood) {
         others.from = others.to = QDate();
         if (!add(QStringLiteral("without_place_and_dates"), others))
@@ -1521,6 +1560,8 @@ QJsonObject Catalog::pageOf(const Matches &matches, const Page &page, bool byDat
             asset.insert(QStringLiteral("ocr"), *match.ocr);
         if (match.person)
             asset.insert(QStringLiteral("person"), *match.person);
+        if (match.partial)
+            asset.insert(QStringLiteral("partial"), true);
         assets << asset;
     }
 
@@ -1739,13 +1780,12 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
     QString sql;
     QVariantList values;
     const bool inIndex = !wanted.people.isEmpty() || !wanted.words.isEmpty();
+    IndexSearch found;
+    found.people = wanted.people;
+    found.words = wanted.words;
+    const Page all{std::numeric_limits<int>::max(), 0};
     const auto matching = [&](const Filters &some) {
-        if (!inIndex)
-            return matchByDate(some, stopped, error);
-        IndexSearch found;
-        found.people = wanted.people;
-        found.words = wanted.words;
-        return matchInRead(some, *index, found, {std::numeric_limits<int>::max(), 0}, error);
+        return inIndex ? matchInRead(some, *index, found, all, error) : matchByDate(some, stopped, error);
     };
     if (inIndex) {
         // Those the index finds, then each by its row.
@@ -1890,7 +1930,15 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
             nameOf.push_back(places.value(person.plainName));
             names[nameOf.back()].known |= person.known;
         }
-        // The photos around the towns are on screen too (#894): only people are counted in them. They have no `known`.
+        // So are the partial matches on screen (#992), and those around the towns (#894): only people are counted in
+        // them. They have no `known`.
+        if (aroundTowns || !isAroundTowns(filters)) {
+            const Matches partial = partialInRead(own, *index, found, all, error);
+            if (stopped() || !error->isEmpty())
+                return {};
+            for (const Matches::Match &photo : partial.photos)
+                photos.add(photo.source.toStdString(), photo.id.toStdString());
+        }
         if (aroundTowns) {
             const Filters near = nearbyOf(filters, [&] { return matching(own); }, error);
             const Matches nearby = !error->isEmpty() || near.around.isEmpty() ? Matches() : matching(near);

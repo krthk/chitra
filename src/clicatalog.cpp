@@ -121,6 +121,8 @@ QString assetLine(const QJsonObject &a) {
         if (a.contains(QLatin1String(name)))
             cells.insert(1, QString::number(a.value(QLatin1String(name)).toDouble(), 'f', 4));
     }
+    if (a.value(QStringLiteral("partial")).toBool())
+        cells << QStringLiteral("partial");
     if (a.contains(QStringLiteral("ocr")))
         cells << QLatin1Char('"') + a.value(QStringLiteral("ocr")).toString() + QLatin1Char('"');
     if (a.contains(QStringLiteral("latitude")))
@@ -266,7 +268,9 @@ QString helpFor(const QString &command) {
                              "\n"
                              "By the text in photos, best match first (or with --oldest, oldest first):\n"
                              "  --ocr <words>                       All of them, each at the start of a word, any case.\n"
-                             "                                      '\"green market\"' finds those words together\n");
+                             "                                      '\"green market\"' finds those words together\n"
+                             "                                      first, then apart. With three words or more, photos\n"
+                             "                                      with all but one follow\n");
     return usage + QStringLiteral(
             "\nFilters (all must match):\n"
             "  --from YYYY-MM-DD, --to YYYY-MM-DD  Capture day, local to the photo\n"
@@ -626,7 +630,9 @@ static int readCatalog(const QStringList &args) {
         const QJsonArray assets = result.value(QStringLiteral("assets")).toArray();
         for (const QJsonValue &asset : assets)
             out(assetLine(asset.toObject()));
-        out(QStringLiteral("%1 of %2").arg(assets.size()).arg(result.value(QStringLiteral("total")).toInteger()));
+        const qint64 total = result.value(QStringLiteral("total")).toInteger(), partial = result.value(QStringLiteral("partial_total")).toInteger();
+        const QString count = QStringLiteral("%1 of %2").arg(assets.size()).arg(total);
+        out(partial == 0 ? count : count + QStringLiteral(": %1 exact, %2 partial").arg(total - partial).arg(partial));
         printWeak();
     } else if (isStats) {
         out(QStringLiteral("count  favorites  %1").arg(result.value(QStringLiteral("by")).toString()));

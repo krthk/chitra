@@ -1,4 +1,5 @@
 // Click-through UI tests: timeline. Run with `chitra_ui_tests TimelineUiTests [testFunction...]`.
+#include "searchcontroller.h"
 #include "townnames.h"
 #include "ui_test_support.h"
 
@@ -1464,7 +1465,7 @@ private slots:
 
         click(ui.window, stop());
         QTRY_COMPARE(topOf(ui), QString("[2026-12-0]"));
-        QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+        QTRY_COMPARE(rail->property("activeYear").toInt(), chitra::kNearbyDay);
         QCOMPARE(rail->property("activeMonth").toInt(), 0);
         ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "first photo near the town");
         QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2026-12-0"));
@@ -1480,7 +1481,7 @@ private slots:
         auto *scroller = ui.window->findChild<QObject *>("gridWheelScroller");
         wheel(ui.window, grid, -360);
         QTRY_VERIFY(scrollStopped(scroller) && !topOf(ui).startsWith('['));
-        QCOMPARE(rail->property("activeYear").toInt(), -1);
+        QCOMPARE(rail->property("activeYear").toInt(), chitra::kNearbyDay);
         QCOMPARE(area->property("activeMonthLabel").toString(), QString("Near Solvang"));
         QCOMPARE(named(ui.root, "denseDatePill")->isVisible(), layout == '4');
         if (layout == '4') {
@@ -1496,7 +1497,7 @@ private slots:
         QCOMPARE(rail->property("activeMonth").toInt(), 3);
         ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "the town's own photo");
         ui.backend->goForward();
-        QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+        QTRY_COMPARE(rail->property("activeYear").toInt(), chitra::kNearbyDay);
 
         // By keyboard, last on the rail.
         for (const Qt::Key key : {Qt::Key_Return, Qt::Key_Space}) {
@@ -1507,7 +1508,7 @@ private slots:
             QTRY_VERIFY(stop()->hasActiveFocus());
             pressKey(ui.window, key);
             QTRY_COMPARE(topOf(ui), QString("[2026-12-0]"));
-            QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+            QTRY_COMPARE(rail->property("activeYear").toInt(), chitra::kNearbyDay);
             QVERIFY(stop()->hasActiveFocus());
         }
 
@@ -1535,7 +1536,7 @@ private slots:
         QTRY_VERIFY(rail->isVisible() && named(rail, "timelineNearby"));
         QTRY_COMPARE(rail->property("activeYear").toInt(), 2026);
         const auto active = [&] { return qMakePair(rail->property("activeYear").toInt(), rail->property("activeMonth").toInt()); };
-        const auto nearby = qMakePair(-1, 0);
+        const auto nearby = qMakePair(chitra::kNearbyDay, 0);
 
         click(ui.window, named(rail, "timelineNearby"));
         ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "first photo near the town");
@@ -1603,7 +1604,7 @@ private slots:
         click(ui.window, named(rail, "timelineNearby"));
         QTRY_COMPARE(ui.backend->gridGranularity(), grid);
         QTRY_COMPARE(topOf(ui), QString("[2024-12-0]"));
-        QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+        QTRY_COMPARE(rail->property("activeYear").toInt(), chitra::kNearbyDay);
         ui.verifyTileRenderedColor("icloud|2024-12-0", isGreenPixel, "first photo near the town");
         ui.backend->goBack();
         QTRY_COMPARE(ui.backend->gridGranularity(), cards);
@@ -1629,7 +1630,7 @@ private slots:
             QVERIFY(inViewport(oldest, rail) && sceneRect(oldest).bottom() <= sceneRect(stop).top());
             click(ui.window, stop);
             ui.verifyTileRenderedColor("icloud|1994-06-0", isRedPixel, "first photo near the town");
-            QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+            QTRY_COMPARE(rail->property("activeYear").toInt(), chitra::kNearbyDay);
             QCOMPARE(rail->property("activeDecade").toInt(), 1950);
             QTRY_VERIFY(!rail->property("jumpInFlight").toBool());
             settle(ui.window);
@@ -1643,7 +1644,7 @@ private slots:
             // A drag unfolds it too, on its way to the years in it.
             const auto centerOf = [&](const QString &name) { return sceneRect(named(rail, name)).center().toPoint(); };
             QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, centerOf("timelineNearby"));
-            QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+            QTRY_COMPARE(rail->property("activeYear").toInt(), chitra::kNearbyDay);
             settle(ui.window);
             QTest::mouseMove(ui.window, centerOf(style + "Decade_1990"));
             QTRY_COMPARE(rail->property("activeDecade").toInt(), 1990);
@@ -1703,7 +1704,7 @@ private slots:
         QTRY_COMPARE(active(), qMakePair(2025, 3));
         QTRY_COMPARE(topOf(ui), QString("[2025-03-0]"));
         dragTo([&] { return named(rail, "timelineNearby"); });
-        QTRY_COMPARE(active(), qMakePair(-1, 0));
+        QTRY_COMPARE(active(), qMakePair(chitra::kNearbyDay, 0));
         QTRY_COMPARE(topOf(ui), QString("[2024-12-0]"));
         QCOMPARE(rail->property("calloutDate").toString(), QString("Near Solvang"));
         if (style == "fisheye") // unfolds the year on the way
@@ -1755,9 +1756,100 @@ private slots:
         QCOMPARE(label->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignRight));
         click(ui.window, stop);
         QTRY_COMPARE(topOf(ui), QString("[2026-12-0]"));
-        QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+        QTRY_COMPARE(rail->property("activeYear").toInt(), chitra::kNearbyDay);
         ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "first photo near the town");
         QVERIFY(ui.snapshot("active"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #992: below the photos with the quoted words come the partial matches, under a heading and with a stop of their
+    // own, above the photos near the town.
+    void timelineLeadsToThePartialMatches_data() {
+        QTest::addColumn<QString>("style");
+        QTest::addColumn<char>("layout");
+        QTest::newRow("fisheye-days") << "fisheye" << '3';
+        QTest::newRow("heatmap-all") << "heatmap" << '4';
+    }
+
+    void timelineLeadsToThePartialMatches() {
+        QFETCH(QString, style);
+        QFETCH(char, layout);
+        UiHarness ui;
+        // Red ones are of March 2019; the others are green.
+        searchSolvang(ui, "timeline-partial-" + style, "asset_id LIKE '2019-03-%' OR asset_id LIKE '2020-05-%'", "local_day > 20260000",
+                      catalogBatchSidecar(ui.dir.path()));
+        if (QTest::currentTestFailed())
+            return;
+        SearchWorker worker(ui.dir.filePath("data"));
+        for (const auto &[id, text] : {std::pair{"2019-03-0", "festival at the blue harbour"}, {"2019-03-1", "blue harbour festival"}, {"2020-05-3", "blue harbour"},
+                                       {"2020-05-1", "harbour festival"}, {"2019-03-2", "blue"}, {"2026-12-4", "blue harbour festival"}, {"2026-12-0", "blue harbour"}})
+            worker.writeText(id, text);
+        ui.backend->search()->run("solvang \"blue\" \"harbour\" \"festival\"");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 5, kWorkerMs);
+        QTRY_VERIFY(!ui.backend->search()->isRunning());
+        pressChar(ui.window, layout);
+        if (style == "heatmap")
+            pressChar(ui.window, 'T');
+        QTRY_COMPARE(ui.backend->timelineStyle(), style);
+        settle(ui.window);
+
+        // Which photos are between the headings, as drawn.
+        const auto heading = [&](const QString &text) {
+            return findItem(named(ui.root, "gridList"), [&](QQuickItem *item) { return item->isVisible() && item->property("text").toString() == text; });
+        };
+        auto *partial = heading("Partial matches"), *nearby = heading("Near Solvang");
+        QVERIFY(partial && nearby);
+        const auto tile = [&](const QString &id) { return sceneRect(ui.visibleTile("icloud|" + id)); };
+        for (const char *id : {"2019-03-0", "2019-03-1"}) {
+            ui.verifyTileRenderedColor(QString("icloud|") + id, isRedPixel, "a photo with all the words");
+            QVERIFY(tile(id).bottom() <= sceneRect(partial).top());
+        }
+        for (const char *id : {"2020-05-3", "2020-05-1"}) {
+            ui.verifyTileRenderedColor(QString("icloud|") + id, isGreenPixel, "a partial match");
+            QVERIFY(tile(id).top() >= sceneRect(partial).bottom() && tile(id).bottom() <= sceneRect(nearby).top());
+        }
+        ui.verifyTileRenderedColor("icloud|2026-12-4", isGreenPixel, "the photo near the town");
+        QVERIFY(tile("2026-12-4").top() >= sceneRect(nearby).bottom());
+
+        auto *rail = named(ui.root, "scrubberRail");
+        QTRY_VERIFY(rail->isVisible() && named(rail, "timelinePartial") && named(rail, "timelineNearby"));
+        auto *stop = named(rail, "timelinePartial"), *last = named(rail, "timelineNearby");
+        auto *year = named(rail, style == "heatmap" ? "heatmapYear_2019" : "timelineYear_2019");
+        QVERIFY(year && inViewport(stop, rail) && inViewport(last, rail));
+        QVERIFY(sceneRect(year).bottom() <= sceneRect(stop).top() && sceneRect(stop).bottom() <= sceneRect(last).top());
+        QCOMPARE(QAccessible::queryAccessibleInterface(stop)->text(QAccessible::Name), QString("Partial matches, 2 items"));
+        QCOMPARE(findItem(stop, [](QQuickItem *item) { return item->property("text").isValid(); })->property("text").toString(), QString("Partial"));
+        const auto focused = [&] { return ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()); };
+        const auto active = [&] { return rail->property("activeYear").toInt(); };
+        click(ui.window, stop);
+        QTRY_COMPARE(active(), chitra::kPartialDay);
+        QCOMPARE(focused(), QString("icloud|2020-05-1"));
+        QCOMPARE(named(ui.root, "gridArea")->property("activeMonthLabel").toString(), QString("Partial matches"));
+        click(ui.window, last);
+        QTRY_COMPARE(active(), chitra::kNearbyDay);
+        QCOMPARE(focused(), QString("icloud|2026-12-4"));
+
+        // [ and ] stop at each.
+        named(ui.root, "gridList")->forceActiveFocus();
+        for (const auto &[key, day, id] : {std::tuple{'[', chitra::kPartialDay, "2020-05-1"}, {'[', 2019, "2019-03-0"},
+                                           {']', chitra::kPartialDay, "2020-05-1"}, {']', chitra::kNearbyDay, "2026-12-4"}, {']', chitra::kNearbyDay, "2026-12-4"}}) {
+            pressChar(ui.window, key);
+            QTRY_COMPARE(active(), day);
+            QTRY_COMPARE(focused(), QString("icloud|") + id);
+        }
+        QVERIFY(ui.snapshot("partial"));
+
+        // A stop with the keyboard keeps it when a photo of its group goes, and when one goes whose group has its own stop.
+        for (const auto &[gone, name, left] : {std::tuple{"2020-05-3", "timelinePartial", 4}, {"2019-03-0", "timelineNearby", 3},
+                                               {"2020-05-1", "timelineNearby", 2}}) {
+            named(rail, name)->forceActiveFocus(Qt::TabFocusReason);
+            QVERIFY(execCatalog(ui.dir.filePath("data"), QByteArray("UPDATE assets SET is_deleted = 1 WHERE asset_id = '") + gone + "';"));
+            ui.backend->refreshNow();
+            QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), left, kWorkerMs);
+            settle(ui.window);
+            QVERIFY2(named(rail, name) && named(rail, name)->hasActiveFocus(), gone);
+        }
+        QVERIFY(!named(rail, "timelinePartial"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

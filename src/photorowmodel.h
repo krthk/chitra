@@ -25,7 +25,7 @@ struct AssetLocator {
     QString key; // sourceId|assetId
     int localDay = 0;
     qint64 captureEpochMs = 0;
-    int nearbyAt = -1; // which of a search's nearby photos (CatalogSnapshot::nearbyFrom) it was
+    int belowAt = -1; // which of the photos below a search's own (CatalogSnapshot::ownCount()) it was
 
     bool isValid() const { return !key.isEmpty(); }
 };
@@ -89,9 +89,9 @@ class PhotoRowModel : public QAbstractListModel {
     // timeline shows read them, as the buckets made its width feed back into itself through the column count.
     Q_PROPERTY(int monthBucketCount READ monthBucketCount NOTIFY bucketCountsChanged)
     Q_PROPERTY(int yearBucketCount READ yearBucketCount NOTIFY bucketCountsChanged)
-    // The nearby photos below a town's own, for the timeline's last stop: their heading and how many.
-    Q_PROPERTY(QString nearbyTitle READ nearbyTitle NOTIFY bucketCountsChanged)
-    Q_PROPERTY(int nearbyCount READ nearbyCount NOTIFY bucketCountsChanged)
+    // The groups below a search's own photos, for the timeline's last stops, each {day, title, count}: kPartialDay or
+    // kNearbyDay, its heading and how many.
+    Q_PROPERTY(QVariantList groupsBelow READ groupsBelow NOTIFY bucketCountsChanged)
 
 public:
     enum Roles {
@@ -136,8 +136,7 @@ public:
     QVariantList yearBuckets() const { return m_yearBuckets; }
     int monthBucketCount() const { return m_monthCount; }
     int yearBucketCount() const { return int(m_yearBuckets.size()); }
-    QString nearbyTitle() const { return m_nearbyTitle; }
-    int nearbyCount() const { return m_nearbyCount; }
+    QVariantList groupsBelow() const { return m_groupsBelow; }
 
     qint64 newCutoffEpochMs() const { return m_newCutoffEpochMs; }
     void setNewCutoffEpochMs(qint64 epochMs);
@@ -190,7 +189,8 @@ public:
     // Undated photos never match; -1 when the view has no dated photo. Reads only the day
     // skeleton, so it answers before a startup load has finished.
     int indexOnOrAfterDay(int localDay, bool *earlier = nullptr) const;
-    // The local_day of a photo from the day skeleton, loaded or not; 0 when out of range, kNearbyDay for a nearby one.
+    // The local_day of a photo from the day skeleton, loaded or not; 0 when out of range, kPartialDay or
+    // kNearbyDay for one below a search's own.
     Q_INVOKABLE int localDayAt(int flatIndex) const;
     // Linear scan; prefer findAsset.
     Q_INVOKABLE int indexForKey(const QString &compositeKey) const;
@@ -201,16 +201,18 @@ public:
     Q_INVOKABLE int rowForAssetIndex(int flatIndex) const;
     Q_INVOKABLE int firstRowForYearMonth(int year, int month) const;
     Q_INVOKABLE int firstRowForYear(int year) const;
-    // The heading of the nearby photos, which come after all that have a day; -1: none.
-    int nearbyHeadingRow() const;
-    // That heading or a row below it.
-    Q_INVOKABLE bool isNearbyRow(int rowIndex) const { return rowAt(rowIndex).localDay == kNearbyDay; }
+    // The heading of such a group, which come after all that have a day; -1: none.
+    int headingRowBelow(int day) const;
+    // The group that row is of, its heading too; 0: none.
+    Q_INVOKABLE int groupBelowOfRow(int rowIndex) const { return std::min(0, rowAt(rowIndex).localDay); }
+    // [ and ] among these groups, once adjacentYearMonth() has no month: the one next to the photo's; 0: none.
+    Q_INVOKABLE int adjacentGroupBelow(int flatIndex, int step) const;
     // The first photo of that month (or year), or of the nearest one the view has; -1 when empty.
     int firstIndexForYearMonth(int year, int month) const;
     int firstIndexForYear(int year) const;
     // [ and ]: the month (yyyymm, 0 for undated photos) next to the photo's in grid order,
-    // the one above for a negative step and below for a positive one; -1 at either end. The nearby photos of a search
-    // have no month: they come after the last.
+    // the one above for a negative step and below for a positive one; -1 at either end. The groups below a search's
+    // own photos have no month: they come after the last.
     Q_INVOKABLE int adjacentYearMonth(int flatIndex, int step) const;
     Q_INVOKABLE int assetIndexAt(int row, int col) const;
     Q_INVOKABLE QString monthLabelForRow(int rowIndex) const;
@@ -268,7 +270,7 @@ private:
     template <typename Distance> int closestDay(Distance distance) const;
     template <typename Change> void changeRows(int at, int oldRows, int newRows, Change change);
     int firstRowOfDay(int day) const;
-    // How many days there are, without the group of the nearby photos.
+    // How many days there are, without the groups below.
     int dayCount() const;
     QString sectionLabel(const CatalogSnapshot &snap, int localDay) const;
     void applyDenseUpdate(SnapshotPtr next, int firstChangedDay);
@@ -286,8 +288,7 @@ private:
     Transition m_transition;
     int m_monthCount = 0;
     QVariantList m_yearBuckets;
-    QString m_nearbyTitle;
-    int m_nearbyCount = 0;
+    QVariantList m_groupsBelow;
     bool m_bucketCountsDirty = false;
     mutable QDate m_dayLabelCacheDate;
     mutable QHash<int, QString> m_dayLabelCache;

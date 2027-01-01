@@ -152,6 +152,8 @@ constexpr Param kSearch[] = {
     {"ocr", Type::String,
      "Words written in the photo itself (screenshots, receipts, signs, documents): every word must "
      "appear, a word matches the start of a word, and a part in double quotes is an exact phrase. "
+     "Photos that only hold the quoted words apart or, with three or more words, all but one of them follow, each marked "
+     "\"partial\": true; \"total\" counts them too and \"partial_total\" alone. "
      "Alone, the best text matches come first (use oldest for date order); with text, like or person, "
      "their order stands. Each result then carries an \"ocr\" snippet. Works alone, with every filter, "
      "and with text or like. Only photos the user's `chitra index` has read are found."},

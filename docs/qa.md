@@ -107,6 +107,7 @@ are crops made when the library is built (`--demo` has one too), with
 ./bin/qa shot --view preferences                        # the Preferences sheet
 ./bin/qa shot --view search --view search-person --view search-typing --view search-running --view search-no-index  # results by description and by person, how typed words are read, a search under way, and no index yet
 ./bin/qa shot --view search-shelf --view search-dates --theme both  # the shelf under the search field, and its date picker
+./bin/qa shot --view search-partial --theme both          # words in quotes: the exact photos, then Partial matches
 ./bin/qa shot --view similar-menu --view similar        # Find Similar Photos in a photo's menu, and what it finds
 ./bin/qa shot --view index-setup --view index-more --view index-progress  # setting up search, looking at more photos, and how far it is
 ./bin/qa shot --view index-notice --view index-notice-total               # the notice when search gets ready by itself, before and after the total is known
@@ -435,7 +436,7 @@ each, holding one test class per domain. A new test goes in the class for what i
 | `tests/chitra_tests_cli.cpp` | `CliTests` | command line, MCP, regions |
 | `tests/chitra_tests_export.cpp` | `ExportTests` | export, drag out, Open with, portals |
 | `tests/chitra_tests_media.cpp` | `MediaTests` | images, caches, video, slideshow, map |
-| `tests/chitra_tests_nearby.cpp` | `NearbyTests` | the photos around a town: the query, the grid's section, the towns only near photos |
+| `tests/chitra_tests_nearby.cpp` | `NearbyTests` | the groups below a search's own photos: those around a town and partial matches of words (the queries, the grid's sections), the towns only near photos |
 | `tests/chitra_tests_search.cpp` | `SearchTests` | search, people, the image index |
 | `tests/chitra_tests_searchshelf.cpp` | `SearchShelfTests` | the shelf under the search field, the order of chips, places and stretches of dates |
 | `tests/chitra_tests_settings.cpp` | `SettingsTests` | config, theme, translations, app startup |

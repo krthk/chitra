@@ -1,5 +1,5 @@
-// Core tests: the photos taken around a town, below those named after it (#894): which and in what order, the grid's
-// section for them, and the towns that only have photos near them. Run with `chitra_tests NearbyTests [testFunction...]`.
+// Core tests: the groups below a search's own photos. Those taken around a town (#894): which and in what order, and the
+// towns that only have photos near them. Partial matches of the searched words (#992). The grid's sections for both. Run with `chitra_tests NearbyTests [testFunction...]`.
 #include "chitra_test_support.h"
 #include "searchcontroller.h"
 #include "searchsuggestions.h"
@@ -113,12 +113,13 @@ bool searchEnds(chitra::SearchController *search) {
     return QTest::qWaitFor([&] { return !search->isRunning(); }, kWorkerMs);
 }
 
-// A search's snapshot: photos of these days, newest first, and nearby ones of theirs, in that order.
+// A search's snapshot: photos of these days, newest first, and partial and nearby ones of theirs, in that order.
 struct Shot {
     int id;
     int day;
 };
-chitra::SnapshotPtr snapshotOf(QVector<Shot> own, const QVector<Shot> &nearby, bool ranked, const QString &town = "Solvang") {
+chitra::SnapshotPtr snapshotOf(QVector<Shot> own, const QVector<Shot> &nearby, bool ranked, const QString &town = "Solvang",
+                                const QVector<Shot> &partial = {}) {
     if (!ranked)
         std::sort(own.begin(), own.end(), [](const Shot &a, const Shot &b) { return a.day != b.day ? a.day > b.day : a.id > b.id; });
     chitra::SnapshotPtr snap = chitra::makeSnapshot();
@@ -130,6 +131,9 @@ chitra::SnapshotPtr snapshotOf(QVector<Shot> own, const QVector<Shot> &nearby, b
     for (const Shot &shot : own)
         add(shot);
     snap->ranked = ranked;
+    snap->partialFrom = snap->size();
+    for (const Shot &shot : partial)
+        add(shot);
     snap->nearbyFrom = snap->size();
     snap->nearbyTown = town;
     for (const Shot &shot : nearby)
@@ -179,6 +183,73 @@ QStringList rowTexts(const chitra::PhotoRowModel &model) {
     for (int row = 0; row < model.rowCount(); ++row)
         out << rowText(model, row);
     return out;
+}
+
+QString groupsBelow(const chitra::PhotoRowModel &model) {
+    QStringList out;
+    for (const QVariant &group : model.groupsBelow())
+        out << group.toMap().value("title").toString() + ' ' + group.toMap().value("count").toString();
+    return out.join(", ");
+}
+
+// The library above with text in its photos: all of "blue harbour festival" in rows 0, 3 and 6, two of them in 1, 4, 5
+// and 9, and one in 2 and 7. Anna is in some of each.
+struct TextLibrary : TownLibrary {
+    std::unique_ptr<SearchWorker> worker;
+    const QStringList texts{"blue harbour festival of the year", "harbour festival and a long list of other words that say little", "blue",
+                            "festival at the blue harbour", "blue harbour", "blue festival", "tonight: BLUE harbour festival",
+                            "a harbour", "nothing", "Blue Harbours", "nothing"};
+
+    bool make() {
+        if (!TownLibrary::make()
+            || !execSql(dbPath(), "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES ('icloud', 'p1', 'Anna', 1);"))
+            return false;
+        worker = std::make_unique<SearchWorker>(opts.dataDir);
+        const QVector<int> best{9, 6, 4, 2, 1, 0, 5, 3, 7, 8, 10}; // for every description
+        QStringList ids;
+        QList<double> scores;
+        for (const int row : best) {
+            ids << rows[row].id;
+            scores << 0.95 - 0.05 * double(ids.size());
+        }
+        worker->find(ids, scores);
+        QByteArray sql;
+        for (int i = 0; i < best.size(); ++i)
+            sql += "UPDATE ocr_text SET text = '" + texts[best[i]].toUtf8() + "' WHERE rowid = " + QByteArray::number(i + 1) + ";";
+        worker->faces("p1", {rows[0].id, rows[2].id, rows[4].id, rows[5].id});
+        return execSql(QDir(opts.dataDir).filePath("index.db"), sql);
+    }
+    // "own | partial | nearby", by row, as find() has them.
+    QString parts(const chitra::query::IndexSearch &wanted, const chitra::query::Filters &filters = {}) const {
+        chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+        chitra::IndexReader index(opts.dataDir);
+        QString error;
+        if (!catalog.open(&error) || !index.open(true))
+            return error + index.failure().message;
+        const auto found = catalog.find(filters, &index, wanted, std::numeric_limits<int>::max(), [] { return false; }, &error);
+        QStringList out;
+        for (const chitra::query::Matches *part : {&found.photos, &found.partial, &found.nearby}) {
+            QStringList ids;
+            for (const auto &photo : part->photos)
+                ids << (photo.partial == (part == &found.partial) ? photo.id : QString("wrongly marked"));
+            out << (part->total == ids.size() ? numbers(ids) : QString("total %1").arg(part->total));
+        }
+        return error.isEmpty() ? out.join(" | ") : error;
+    }
+    // The same of what the grid shows, with the headings below.
+    QString shownParts(chitra::Backend &backend) const {
+        const chitra::SnapshotPtr snap = backend.rowModel()->snapshot();
+        QMap<int, QStringList> ids;
+        for (int i = 0; snap && i < snap->size(); ++i)
+            ids[std::min(0, backend.rowModel()->localDayAt(i))] << snap->photo(i).assetId();
+        return QStringList{numbers(ids[0]), numbers(ids[chitra::kPartialDay]), numbers(ids[chitra::kNearbyDay])}.join(" | ");
+    }
+};
+
+const QByteArray &anyDescription() { // its vector, which the stand-in has for all
+    static const qfloat16 one[4] = {qfloat16(1.f), qfloat16(0.f), qfloat16(0.f), qfloat16(0.f)};
+    static const QByteArray bytes(reinterpret_cast<const char *>(one), sizeof(one));
+    return bytes;
 }
 
 } // namespace
@@ -293,6 +364,11 @@ private slots:
         QCOMPARE(library.found(state), QString("0 1 2 3 4 5 6 7 8 9 | "));
         state.towns << "Solvang";
         QCOMPARE(library.found(state), QString("0 1 2 3 4 5 6 7 8 9 | "));
+        // Beside another state, near a town is one more place to be in.
+        Filters either;
+        either.regions << california->region + 1;
+        either.around << townNear("Buellton", 34.6, -120.2);
+        QCOMPARE(library.found(either), QString("0 1 2 3 4 5 6 7 8 | "));
         Filters nowhere;
         nowhere.noLocation = true;
         QCOMPARE(library.found(nowhere), QString("10 | "));
@@ -465,10 +541,10 @@ private slots:
         for (const bool ranked : {false, true}) {
             chitra::PhotoRowModel model;
             QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
-            QVector<Shot> own, nearby;
+            QVector<Shot> own, partial, nearby;
             int next = 0;
             const auto change = [&] {
-                for (QVector<Shot> *part : {&own, &nearby}) {
+                for (QVector<Shot> *part : {&own, &partial, &nearby}) {
                     for (int i = below(4); i > 0 && !part->isEmpty(); --i)
                         part->removeAt(below(int(part->size())));
                     if (below(12) == 0)
@@ -480,7 +556,7 @@ private slots:
                     nearby.insert(below(int(nearby.size()) + 1), own.takeAt(below(int(own.size()))));
             };
             change();
-            model.resetSnapshot(snapshotOf(own, nearby, ranked));
+            model.resetSnapshot(snapshotOf(own, nearby, ranked, "Solvang", partial));
             // What a view that only follows the signals has.
             QVector<Cells> view = allCells(model);
             connect(&model, &QAbstractItemModel::modelReset, this, [&] { view = allCells(model); });
@@ -505,7 +581,7 @@ private slots:
                     break;
                 default: {
                     change();
-                    const chitra::SnapshotPtr after = snapshotOf(own, nearby, ranked);
+                    const chitra::SnapshotPtr after = snapshotOf(own, nearby, ranked, "Solvang", partial);
                     const auto runs = chitra::dayRuns(model.snapshot()->days, after->days, chitra::changedDays(*model.snapshot(), *after));
                     if (runs.isEmpty())
                         model.adoptEquivalentSnapshot(after);
@@ -523,7 +599,7 @@ private slots:
                         expected << row.join(' ');
                     }
                 };
-                const int count = int(own.size()), total = count + int(nearby.size());
+                const int count = int(own.size()), nearbyFrom = count + int(partial.size()), total = nearbyFrom + int(nearby.size());
                 if (ranked || model.denseMode()) {
                     tiles(0, count);
                 } else {
@@ -536,9 +612,13 @@ private slots:
                         i = end;
                     }
                 }
-                if (total > count) {
-                    expected << QStringLiteral("[Near Solvang %1 0]").arg(total - count);
-                    tiles(count, total);
+                if (nearbyFrom > count) {
+                    expected << QStringLiteral("[Partial matches %1 0]").arg(nearbyFrom - count);
+                    tiles(count, nearbyFrom);
+                }
+                if (total > nearbyFrom) {
+                    expected << QStringLiteral("[Near Solvang %1 0]").arg(total - nearbyFrom);
+                    tiles(nearbyFrom, total);
                 }
                 QCOMPARE(rowTexts(model), expected);
                 QCOMPARE(view, allCells(model));
@@ -546,7 +626,8 @@ private slots:
                     const chitra::PhotoRowModel::GridRow row = model.rowAt(model.rowForAssetIndex(i));
                     QVERIFY(!row.isHeader && i >= row.startIndex && i < row.startIndex + row.count);
                     QCOMPARE(model.findAsset(model.locatorAt(i), false), i); // found by its date, without a look at all
-                    QCOMPARE(model.localDayAt(i) == chitra::kNearbyDay, i >= count);
+                    QCOMPARE(model.localDayAt(i) == chitra::kPartialDay, i >= count && i < nearbyFrom);
+                    QCOMPARE(model.localDayAt(i) == chitra::kNearbyDay, i >= nearbyFrom);
                 }
                 QCOMPARE(model.findAsset({"icloud|gone", 20250102, 1}), -1);
             }
@@ -565,11 +646,12 @@ private slots:
             QCOMPARE(model.yearBucketCount(), 2);
             QCOMPARE(model.dateBuckets().last().toMap().value("count").toInt(), 1);
             // The timeline's last stop.
-            QCOMPARE(model.nearbyTitle(), QString("Near Solvang"));
-            QCOMPARE(model.nearbyCount(), 3);
-            const int heading = model.nearbyHeadingRow();
+            QCOMPARE(groupsBelow(model), QString("Near Solvang 3"));
+            const int heading = model.headingRowBelow(chitra::kNearbyDay);
             QCOMPARE(rowText(model, heading), QString("[Near Solvang 3 0]"));
-            QVERIFY(model.isNearbyRow(heading) && model.isNearbyRow(heading + 1) && !model.isNearbyRow(heading - 1));
+            QCOMPARE(model.groupBelowOfRow(heading), chitra::kNearbyDay);
+            QCOMPARE(model.groupBelowOfRow(heading + 1), chitra::kNearbyDay);
+            QCOMPARE(model.groupBelowOfRow(heading - 1), 0);
             // The first photo of the closest day before or after, of the town's own.
             bool earlier = false;
             QCOMPARE(model.indexOnOrAfterDay(20250610, &earlier), 0);
@@ -600,12 +682,11 @@ private slots:
         const QVector<Shot> own{{1, 20250103}, {2, 20250103}, {3, 20250103}, {4, 20241105}};
         model.resetSnapshot(snapshotOf(own, {{5, 20250610}, {6, 20190101}, {7, 20241105}, {8, 20241105}}, false));
         QCOMPARE(counted.count(), 1);
-        QCOMPARE(model.nearbyCount(), 4);
+        QCOMPARE(groupsBelow(model), QString("Near Solvang 4"));
         model.resetSnapshot(snapshotOf(own, {}, false));
         QCOMPARE(counted.count(), 2);
-        QCOMPARE(model.nearbyCount(), 0);
-        QCOMPARE(model.nearbyTitle(), QString());
-        QCOMPARE(model.nearbyHeadingRow(), -1);
+        QCOMPARE(groupsBelow(model), QString());
+        QCOMPARE(model.headingRowBelow(chitra::kNearbyDay), -1);
         // Alone, there is no day at all.
         model.setDenseMode(false);
         model.resetSnapshot(snapshotOf({}, {{5, 20250610}, {6, 20190101}}, true, {}));
@@ -614,8 +695,389 @@ private slots:
         QCOMPARE(model.indexOnOrAfterDay(20250101), -1);
         QCOMPARE(model.firstIndexForYear(2025), -1);
         QCOMPARE(model.adjacentYearMonth(1, -1), -1);
-        QCOMPARE(model.nearbyCount(), 0);
-        QCOMPARE(model.nearbyHeadingRow(), -1);
+        QCOMPARE(groupsBelow(model), QString());
+        QCOMPARE(model.headingRowBelow(chitra::kNearbyDay), -1);
+    }
+
+    // Both groups, in the order of the words first, then the town: [ and ] stop at each, and each is found by its day.
+    void twoSectionsFollowOneAnother() {
+        chitra::PhotoRowModel model;
+        model.setColumns(2);
+        model.resetSnapshot(snapshotOf({{1, 20250103}, {2, 20241105}}, {{6, 20190101}}, false, "Solvang", {{3, 20250610}, {4, 20190101}, {5, 20241105}}));
+        for (const bool dense : {false, true}) {
+            model.setDenseMode(dense);
+            QCOMPARE(rowTexts(model).mid(dense ? 1 : 4),
+                     (QStringList{"[Partial matches 3 0]", "p00003@2 p00004@3", "p00005@4", "[Near Solvang 1 0]", "p00006@5"}));
+            QCOMPARE(groupsBelow(model), QString("Partial matches 3, Near Solvang 1"));
+            QCOMPARE(model.dateBuckets().size(), 2);
+            QCOMPARE(rowText(model, model.headingRowBelow(chitra::kPartialDay)), QString("[Partial matches 3 0]"));
+            QCOMPARE(rowText(model, model.headingRowBelow(chitra::kNearbyDay)), QString("[Near Solvang 1 0]"));
+            QCOMPARE(model.adjacentYearMonth(1, 1), -1);
+            QCOMPARE(model.adjacentGroupBelow(1, 1), chitra::kPartialDay);
+            QCOMPARE(model.adjacentGroupBelow(3, 1), chitra::kNearbyDay);
+            QCOMPARE(model.adjacentGroupBelow(5, 1), 0);
+            QCOMPARE(model.adjacentYearMonth(5, -1), -1);
+            QCOMPARE(model.adjacentGroupBelow(5, -1), chitra::kPartialDay);
+            QCOMPARE(model.adjacentYearMonth(3, -1), 202411);
+            QCOMPARE(model.indexNear({"icloud|gone", 20250103, 0, 1}), 3);
+        }
+    }
+
+    // #992: after the exact matches come the photos with a phrase's words apart, then, for three words or more, those
+    // with all but one.
+    void partialMatchesFollow() {
+        TextLibrary library;
+        QVERIFY(library.make());
+        using Search = chitra::query::IndexSearch;
+        const auto words = [](const char *text) {
+            Search wanted;
+            wanted.words = QString::fromUtf8(text);
+            return wanted;
+        };
+        QCOMPARE(library.parts(words("blue harbour festival")), QString("0 3 6 | 1 4 5 9 | "));
+        // Of four, three: two aren't enough.
+        QCOMPARE(library.parts(words("blue tonight harbour festival")), QString("6 | 0 3 | "));
+        QCOMPARE(library.parts(words("blue nowhere harbour festival")), QString(" | 0 3 6 | "));
+        // One or two have no such group, in quotes either, where a word is a whole one. The same one again is none.
+        QCOMPARE(library.parts(words("blue")), QString("0 2 3 4 5 6 9 |  | "));
+        QCOMPARE(library.parts(words("blue harbour")), QString("0 3 4 6 9 |  | "));
+        QCOMPARE(library.parts(words("Blue bluë harbour")), QString("0 3 4 6 9 |  | "));
+        QCOMPARE(library.parts(words("blue-harbour")), QString("0 3 4 6 9 |  | "));
+        QCOMPARE(library.parts(words("\"harbour\"")), QString("0 1 3 4 6 7 |  | "));
+        QCOMPARE(library.parts(words("\"harbour\" \"blue\"")), QString("0 3 4 6 |  | "));
+        // A phrase: 0, 3 and 6 have both words apart, 1, 2, 4, 7 and 9 have one.
+        QCOMPARE(library.parts(words("\"blue festival\"")), QString("5 | 0 3 6 | "));
+        QCOMPARE(library.parts(words("\"Festival Blue\"")), QString(" | 0 3 5 6 | "));
+        QCOMPARE(library.parts(words("\"blue harbour\"")), QString("0 3 4 6 | 9 | ")); // the start of a word, without quotes
+        // Of three words: 3 has all apart and comes before those with two, older or not.
+        QCOMPARE(library.parts(words("\"blue harbour festival\"")), QString("0 6 | 3 1 4 5 9 | "));
+        // With others every word counts, each different one once.
+        QCOMPARE(library.parts(words("\"blue harbour\" festival")), QString("0 3 6 | 1 4 5 9 | "));
+        QCOMPARE(library.parts(words("\"blue harbour\" BLUE")), QString("0 3 4 6 | 9 | "));
+        QCOMPARE(library.parts(words("\"blue harbour\" festival tonight")), QString("6 | 0 3 | "));
+        QCOMPARE(library.parts(words("\"blue festival\" harbour")), QString(" | 0 3 6 1 4 5 9 | "));
+        QCOMPARE(library.parts(words("\"blue\" \"harbour\" \"fest\"")), QString(" | 0 3 6 1 4 5 9 | "));
+
+        // The other filters hold for both.
+        chitra::query::Filters late;
+        late.from = QDate(2024, 12, 30);
+        QCOMPARE(library.parts(words("blue harbour festival"), late), QString("0 3 | 1 4 | "));
+        Search anna = words("blue harbour festival");
+        anna.people = {{"Anna"}};
+        QCOMPARE(library.parts(anna), QString("0 | 4 5 | "));
+        // Around a town are only exact ones.
+        chitra::query::Filters solvang;
+        solvang.towns << "Solvang";
+        QCOMPARE(library.parts(words("blue harbour festival"), solvang), QString("0 3 |  | 6"));
+        QCOMPARE(library.parts(words("blue harbour tonight"), solvang), QString(" | 0 3 | 6"));
+        chitra::query::Filters buellton;
+        buellton.around << townNear("Buellton", 34.6, -120.2);
+        QCOMPARE(library.parts(words("blue harbour festival"), buellton), QString(" |  | 0 3 6"));
+        chitra::query::Filters favorites;
+        favorites.favorite = true;
+        QVERIFY(execSql(library.dbPath(), "UPDATE assets SET is_favorite = 1 WHERE asset_id IN ('" + library.rows[3].id.toUtf8() + "', '"
+                                              + library.rows[5].id.toUtf8() + "', '" + library.rows[2].id.toUtf8() + "');"));
+        QCOMPARE(library.parts(words("blue harbour festival"), favorites), QString("3 | 5 | "));
+
+        // Each part has the search's order: by the picture, or by the text, where the rarest word counts most and the
+        // shorter text comes first.
+        Search ranked = words("blue harbour festival");
+        ranked.vector = anyDescription();
+        QCOMPARE(library.parts(ranked), QString("6 0 3 | 9 4 1 5 | "));
+        ranked.words = "\"blue harbour festival\"";
+        QCOMPARE(library.parts(ranked), QString("6 0 | 3 9 4 1 5 | "));
+        Search byText = words("blue harbour festival");
+        byText.bestTextFirst = true;
+        QVERIFY(library.parts(byText).contains("| 5 1 4 9 |"));
+        byText.words = "\"blue harbour festival\"";
+        QVERIFY(library.parts(byText).contains("| 3 5 1 4 9 |"));
+        // By the face: 0 is newer than 3, and 4 than 5, but less surely Anna. 5 is more surely so than 0, but lacks a word.
+        const QString indexPath = QDir(library.opts.dataDir).filePath("index.db");
+        library.worker->faces("p1", {library.rows[0].id, library.rows[4].id}, 0.8);
+        QVERIFY(execSql(indexPath, "CREATE TABLE less_sure AS SELECT * FROM faces;"));
+        library.worker->faces("p1", {library.rows[3].id, library.rows[5].id});
+        QVERIFY(execSql(indexPath, "INSERT INTO faces SELECT * FROM less_sure;"));
+        Search surest = anna;
+        surest.words = "\"harbour festival blue\"";
+        QCOMPARE(library.parts(surest), QString(" | 0 3 4 5 | "));
+        surest.surestFirst = true;
+        QCOMPARE(library.parts(surest), QString(" | 3 0 5 4 | "));
+
+        // Hidden and deleted photos are in neither.
+        QVERIFY(execSql(library.dbPath(), "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + library.rows[4].id.toUtf8() + "';"
+                                          "UPDATE assets SET is_deleted = 1 WHERE asset_id = '" + library.rows[0].id.toUtf8() + "';"));
+        QCOMPARE(library.parts(words("blue harbour festival")), QString("3 6 | 1 5 9 | "));
+    }
+
+    // Any number of words, each for itself or all as one phrase: exactly the photos that each part is said to have.
+    void eachPartIsWhatItSays() {
+        TownLibrary library;
+        QVERIFY(library.make());
+        SearchWorker worker(library.opts.dataDir);
+        std::mt19937 random(992);
+        const QStringList vocabulary{"amber", "birch", "cedar", "delta", "ember", "fjord", "grove", "haven"};
+        QHash<QString, QStringList> texts;
+        for (int i = 0; i < 120; ++i) {
+            QStringList text;
+            for (const QString &word : vocabulary) {
+                if (random() % 5 != 0)
+                    text << word;
+            }
+            if (i % 3 != 0) // else a phrase of any length may be in it
+                std::shuffle(text.begin(), text.end(), random);
+            const QString id = QStringLiteral("t%1").arg(i);
+            worker.writeText(id, text.join(' '));
+            texts.insert(id, text);
+        }
+        chitra::IndexReader index(library.opts.dataDir);
+        QVERIFY(index.open(true));
+        using Part = chitra::IndexReader::TextPart;
+        for (const bool phrase : {false, true}) {
+            for (int count = 1; count <= vocabulary.size(); ++count) {
+                const QStringList words = vocabulary.mid(0, count);
+                const QString wanted = phrase ? '"' + words.join(' ') + '"' : words.join(' ');
+                QMap<Part, QStringList> expected;
+                for (auto text = texts.cbegin(); text != texts.cend(); ++text) {
+                    const auto missing = std::count_if(words.cbegin(), words.cend(), [&](const QString &word) { return !text->contains(word); });
+                    if (missing < 2)
+                        expected[missing == 1 ? Part::AllButOne : phrase && !text->join(' ').contains(words.join(' ')) ? Part::WordsApart : Part::Exact] << text.key();
+                }
+                QVector<Part> parts;
+                if (phrase && count > 1)
+                    parts << Part::WordsApart;
+                if (count > 2)
+                    parts << Part::AllButOne;
+                QCOMPARE(index.partialParts(wanted), parts);
+                for (const Part part : QVector<Part>{Part::Exact} + parts) {
+                    QVector<chitra::IndexReader::TextMatch> matches;
+                    QVERIFY2(index.findText(wanted, &matches, part), qPrintable(index.failure().message));
+                    QStringList found;
+                    for (const auto &match : std::as_const(matches)) {
+                        found << match.id;
+                        QString around;
+                        QVERIFY(index.textAround(wanted, match.row, &around, part != Part::Exact) && !around.isEmpty());
+                    }
+                    expected[part].sort();
+                    found.sort();
+                    QVERIFY(!expected[part].isEmpty());
+                    QCOMPARE(found, expected[part]);
+                }
+            }
+        }
+    }
+
+    // A short word of a phrase is a whole word in the partial matches too; one outside a phrase is the start of a word, as
+    // in the exact ones. So no photo is in two parts.
+    void shortWordsOfAPhraseAreWhole() {
+        TownLibrary library;
+        QVERIFY(library.make());
+        SearchWorker worker(library.opts.dataDir);
+        worker.writeText("apart", "you know what i love");
+        worker.writeText("starts", "ice lovely your");
+        worker.writeText("longer", "i said you are lovely");
+        worker.writeText("two", "love ice you");
+        // Every text of these, the first three as a phrase or not.
+        const QVector<QStringList> places{{"i love you", "you love i", "ice love you", "i lovely your", "love"},
+                                          {"", "ab", "abbey"}, {"", "harbour", "harbours"}, {"", "if"}};
+        int count = 0;
+        for (const QString &phrase : places[0]) {
+            for (const QString &ab : places[1]) {
+                for (const QString &harbour : places[2]) {
+                    for (const QString &other : places[3])
+                        worker.writeText(QStringLiteral("mix%1").arg(count++), QStringList{ab, phrase, harbour, other}.join(' '));
+                }
+            }
+        }
+        chitra::IndexReader index(library.opts.dataDir);
+        QVERIFY(index.open(true));
+        using Part = chitra::IndexReader::TextPart;
+        const auto find = [&](const QString &words, Part part) {
+            QStringList ids;
+            QVector<chitra::IndexReader::TextMatch> matches;
+            if (!index.findText(words, &matches, part))
+                return QStringList{index.failure().message};
+            for (const auto &match : std::as_const(matches))
+                ids << match.id;
+            return ids;
+        };
+        const QStringList apart = find("\"i love you\"", Part::WordsApart), lacking = find("\"i love you\"", Part::AllButOne);
+        QVERIFY(apart.contains("apart") && apart.contains("longer"));
+        QVERIFY(!apart.contains("starts") && !lacking.contains("starts"));
+        QVERIFY(!apart.contains("two") && lacking.contains("two"));
+        // Quoted one by one they are whole words too.
+        const QString each = QStringLiteral("\"i\" \"love\" \"you\"");
+        QVERIFY(find(each, Part::Exact).contains("apart"));
+        QVERIFY(find(each, Part::AllButOne).contains("two"));
+        for (const Part part : {Part::Exact, Part::WordsApart, Part::AllButOne})
+            QVERIFY(!find(each, part).contains("starts"));
+
+        for (const QString words : {"\"i love you\" ab harbour", "ab harbour \"i love you\"", "\"i love you\" i", "i \"i love you\" yo",
+                                    "\"love you\" ab", "\"ab\" \"harbour\" \"i love\"", "\"ab\" \"harbour\" \"i\"", "ab i harbour"}) {
+            QSet<QString> seen;
+            for (const Part part : QVector<Part>{Part::Exact} + index.partialParts(words)) {
+                const QStringList ids = find(words, part);
+                QVERIFY2(!ids.isEmpty(), qPrintable(QStringLiteral("%1: part %2").arg(words).arg(int(part))));
+                for (const QString &id : ids) {
+                    QVERIFY2(!seen.contains(id), qPrintable(words + ": " + id));
+                    seen.insert(id);
+                }
+            }
+        }
+        // Each different word once, short or not: two words, and so none with one of them.
+        QCOMPARE(index.partialParts("you \"love you\" love"), QVector<Part>{Part::WordsApart});
+    }
+
+    // A word is what stands between spaces, in quotes too: the tokenizer splits a date, a price, an address and a Hindi
+    // word (at its vowel signs), but no photo with the pieces here and there is asked for.
+    void aWordWithPunctuationStaysWhole() {
+        TownLibrary library;
+        QVERIFY(library.make());
+        SearchWorker worker(library.opts.dataDir);
+        using Part = chitra::IndexReader::TextPart;
+        // Each alone: in a text as it stands, and its pieces apart.
+        const QVector<QPair<QString, QString>> alone{{"12/05/2024", "05 on 12 in 2024"}, {"30.66", "66 then 30"}, {"don't", "t for don"},
+                                                     {"jo@example.com", "com of jo in example"}, {"U.S.A.", "a for u and s"},
+                                                     {QString::fromUtf8("हिन्दी"), QString::fromUtf8("दी हि न्")}};
+        for (int i = 0; i < alone.size(); ++i) {
+            worker.writeText(QStringLiteral("whole%1").arg(i), "before " + alone[i].first + " after");
+            worker.writeText(QStringLiteral("pieces%1").arg(i), alone[i].second);
+        }
+        worker.writeText("bill", "eggs 12/05/2024");
+        worker.writeText("scattered", "12 eggs 05 2024");
+        worker.writeText("book", QString::fromUtf8("किताब की हिन्दी"));
+        worker.writeText("letters", QString::fromUtf8("ब क त हिन्दी"));
+        chitra::IndexReader index(library.opts.dataDir);
+        QVERIFY(index.open(true));
+        const auto find = [&](const QString &words, Part part) {
+            QStringList ids;
+            QVector<chitra::IndexReader::TextMatch> matches;
+            if (!index.findText(words, &matches, part))
+                return QStringList{index.failure().message};
+            for (const auto &match : std::as_const(matches))
+                ids << match.id;
+            ids.sort();
+            return ids;
+        };
+        for (int i = 0; i < alone.size(); ++i) {
+            const QString quoted = '"' + alone[i].first + '"';
+            QVERIFY2(index.partialParts(quoted).isEmpty(), qPrintable(quoted));
+            QStringList expected{QStringLiteral("whole%1").arg(i)};
+            if (i == 0)
+                expected.prepend("bill");
+            if (i == 5)
+                expected = QStringList{"book", "letters"} + expected;
+            QCOMPARE(find(quoted, Part::Exact), expected);
+        }
+        QCOMPARE(index.partialParts("\"12/05/2024 eggs\""), QVector<Part>{Part::WordsApart});
+        QCOMPARE(find("\"12/05/2024 eggs\"", Part::WordsApart), QStringList{"bill"});
+        const QString hindi = QString::fromUtf8("\"हिन्दी किताब\"");
+        QCOMPARE(index.partialParts(hindi), QVector<Part>{Part::WordsApart});
+        QCOMPARE(find(hindi, Part::WordsApart), QStringList{"book"});
+    }
+
+    // `chitra search` and MCP page through both parts as one list, which says what each photo is.
+    void pagesGoOnWithThePartialMatches() {
+        TextLibrary library;
+        QVERIFY(library.make());
+        chitra::query::Catalog catalog(library.opts.dataDir, library.opts.cacheDir);
+        chitra::IndexReader index(library.opts.dataDir);
+        QString error;
+        QVERIFY(catalog.open(&error) && index.open(true));
+        chitra::query::IndexSearch wanted;
+        for (const auto &[words, ranked, expected] : {std::tuple{"blue harbour festival", false, "0 3 6 1p 4p 5p 9p"},
+                                                      {"blue harbour festival", true, "6 0 3 9p 4p 1p 5p"},
+                                                      {"\"blue harbour festival\"", false, "0 6 3p 1p 4p 5p 9p"},
+                                                      {"\"blue harbour festival\"", true, "6 0 3p 9p 4p 1p 5p"}}) {
+            wanted.words = words;
+            wanted.vector = ranked ? anyDescription() : QByteArray();
+            for (int limit = 1; limit <= 8; ++limit) {
+                QStringList all;
+                for (int offset = 0; offset < 9; offset += limit) {
+                    chitra::query::Page page;
+                    page.limit = limit;
+                    page.offset = offset;
+                    const QJsonObject result = catalog.search({}, page, index, wanted, &error);
+                    QVERIFY2(error.isEmpty(), qPrintable(error));
+                    QCOMPARE(result["total"].toInt(), 7);
+                    QCOMPARE(result["partial_total"].toInt(-1), QString(expected).count('p'));
+                    const QJsonArray assets = result["assets"].toArray();
+                    QCOMPARE(assets.size(), std::clamp(7 - offset, 0, limit));
+                    for (const QJsonValue &asset : assets) {
+                        const QString row = library.numbers({asset["id"].toString()});
+                        all << row + (asset["partial"].toBool() ? "p" : "");
+                        QVERIFY(!asset["ocr"].toString().isEmpty() && library.texts[row.toInt()].contains(asset["ocr"].toString().left(4)));
+                    }
+                }
+                QCOMPARE(all.join(' '), QString(expected));
+            }
+        }
+        // The text around is that of the words it has, wherever they are.
+        wanted.vector.clear();
+        wanted.words = "\"list harbour nowhere\"";
+        QCOMPARE(catalog.search({}, {}, index, wanted, &error)["assets"][0]["ocr"].toString(), library.texts[1]);
+        // Nothing of it with two words.
+        wanted.words = "blue harbour";
+        const QByteArray two = QJsonDocument(catalog.search({}, {}, index, wanted, &error)).toJson();
+        QVERIFY2(two.contains("\"total\": 5") && !two.contains("partial"), two);
+        // None found is said too.
+        wanted.words = "nowhere at all";
+        const QJsonObject none = catalog.search({}, {}, index, wanted, &error);
+        QCOMPARE(none["total"].toInt(-1), 0);
+        QCOMPARE(none["partial_total"].toInt(-1), 0);
+
+        // For a description whose only exact photos are of other days, it says so, whatever partial ones the day has.
+        wanted.words = "\"blue harbour festival\"";
+        wanted.vector = anyDescription();
+        wanted.description = "dogs";
+        chitra::query::Filters day;
+        day.from = day.to = QDate(2024, 12, 31); // row 3
+        const QJsonObject other = catalog.search(day, {}, index, wanted, &error);
+        QCOMPARE(other["total"].toInt(), 1);
+        QCOMPARE(other["partial_total"].toInt(), 1);
+        QCOMPARE(other["without_place_and_dates"]["total"].toInt(), 2); // 0 and 6
+        wanted.vector.clear();
+        wanted.description.clear();
+
+        // The shelf counts the search's own, but who is in any photo on screen.
+        wanted.words = "blue harbour festival";
+        const auto shelf = catalog.shelf({}, &index, wanted, chitra::query::ShelfPlaces::None, true, [] { return false; }, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(shelf.total, 3);
+        QCOMPARE(shelf.people.value("Anna").photos, 3); // 0, 4 and 5
+    }
+
+    // The field sends what is in quotes as a phrase, or a whole word: 9 has "Harbours".
+    void theFieldShowsPartialMatches() {
+        TextLibrary library;
+        QVERIFY(library.make());
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), int(library.rows.size()), kWorkerMs);
+        QAbstractItemModelTester tester(backend.rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
+        chitra::SearchController *search = backend.search();
+        const auto run = [&](const QString &text) {
+            backend.leaveSearch();
+            search->run(text);
+            return searchEnds(search) ? library.shownParts(backend) + " [" + groupsBelow(*backend.rowModel()) + "]" : QString("still running");
+        };
+        QCOMPARE(run("\"blue\" \"harbour\" \"festival\""), QString("0 3 6 | 1 4 5 9 |  [Partial matches 4]"));
+        QVERIFY(!search->isRanked());
+        QCOMPARE(run("\"blue\" \"harbour\""), QString("0 3 4 6 |  |  []"));
+        QCOMPARE(run("\"blue harbour festival\""), QString("0 6 | 3 1 4 5 9 |  [Partial matches 5]"));
+        QCOMPARE(run("\"blue festival\""), QString("5 | 0 3 6 |  [Partial matches 3]"));
+        QCOMPARE(run("solvang \"blue\" \"harbour\" \"tonight\""), QString(" | 0 3 | 6 []")); // without days, and so no timeline
+        QVERIFY(search->isRanked());
+        QCOMPARE(rowTexts(*backend.rowModel()).value(0), QString("[Partial matches 2 0]"));
+        QVERIFY(execSql(QDir(library.opts.dataDir).filePath("index.db"), "UPDATE ocr_text SET text = 'blue festival' WHERE rowid = 8;")); // row 3
+        QCOMPARE(run("solvang \"blue\" \"harbour\" \"festival\""), QString("0 | 3 | 6 [Partial matches 1, Near Solvang 1]"));
+        // With a description each part is in its order.
+        QCOMPARE(run("dogs \"blue\" \"harbour\" \"festival\""), QString("6 0 | 9 4 1 5 3 |  []"));
+        QVERIFY(search->isRanked());
+        // A face that is hardly Anna's is no surer for the words.
+        for (const auto &[likeness, byFace] : {std::pair{1., "likely"}, {0.48, "unsure"}}) {
+            library.worker->faces("p1", {library.rows[0].id}, likeness);
+            QCOMPARE(run("Anna \"festival blue\""), QString(" | 0 |  []"));
+            QCOMPARE(search->byFace(), QString(byFace));
+        }
     }
 
     // Typed in the field: the town's photos with their days, and the section. The viewer steps from one to the other,

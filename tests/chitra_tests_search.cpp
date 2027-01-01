@@ -3032,6 +3032,8 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
             QVERIFY2(error.isEmpty() && index.failure().code.isEmpty(), what + " " + index.failure().message.toUtf8() + error.toUtf8());
             // Of photos with the same text, or the same score, those in the order of their id.
             QJsonArray photos = found["assets"].toArray();
+            while (!photos.isEmpty() && photos.last()["partial"].toBool()) // after them, and not in the answers (#992)
+                photos.removeLast();
             const QJsonArray expected = question["photos"].toArray();
             const bool onlyWords = wanted.vector.isEmpty() && wanted.people.isEmpty();
             if (onlyWords) {
@@ -3041,7 +3043,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
                 for (const QJsonValue &photo : std::as_const(sorted))
                     photos << photo;
             }
-            QVERIFY2(photos.size() == expected.size() && found["total"].toInt() == expected.size(),
+            QVERIFY2(photos.size() == expected.size() && found["total"].toInt() - found["partial_total"].toInt() == expected.size(),
                      what + " " + QByteArray::number(photos.size()) + " " + QByteArray::number(expected.size()));
             for (qsizetype i = 0; i < photos.size(); ++i) {
                 const QJsonArray row = expected[i].toArray();
@@ -5769,11 +5771,14 @@ for line in sys.stdin:
                 };
                 db.beginRead();
                 bool ok = db.streamGridAssets(filter, -1, add);
-                if (filter.hits && filter.hits->nearby) {
-                    snap->nearbyFrom = snap->size();
-                    chitra::CatalogFilter nearby = filter;
-                    nearby.hits = filter.hits->nearby;
-                    ok = db.streamGridAssets(nearby, -1, add) && ok;
+                for (const bool partial : {true, false}) {
+                    const auto hits = !filter.hits ? nullptr : partial ? filter.hits->partial : filter.hits->nearby;
+                    if (!hits)
+                        continue;
+                    (partial ? snap->partialFrom : snap->nearbyFrom) = snap->size();
+                    chitra::CatalogFilter below = filter;
+                    below.hits = hits;
+                    ok = db.streamGridAssets(below, -1, add) && ok;
                 }
                 db.endRead();
                 snap->text.squeeze();
@@ -5809,20 +5814,23 @@ for line in sys.stdin:
                 auto shared = std::make_shared<chitra::SearchHits>();
                 if (below(2) == 0) {
                     shared->keys = hits;
-                } else { // some of them around a town, in an order of their own (#894)
-                    std::vector<qsizetype> around;
+                } else { // some of them around a town (#894) or partial matches (#992), in orders of their own
+                    std::vector<qsizetype> parts[2];
+                    const int groups = 1 + below(2);
                     for (qsizetype at = 0; at < hits.size(); ++at) {
                         if (below(3) == 0)
-                            around.push_back(at);
+                            parts[below(groups)].push_back(at);
                         else
                             shared->keys.add(hits.source(at), hits.id(at));
                     }
-                    std::shuffle(around.begin(), around.end(), random);
-                    auto nearby = std::make_shared<chitra::SearchHits>();
-                    nearby->ranked = true;
-                    for (const qsizetype at : around)
-                        nearby->keys.add(hits.source(at), hits.id(at));
-                    shared->nearby = nearby;
+                    for (int i = 0; i < groups; ++i) {
+                        std::shuffle(parts[i].begin(), parts[i].end(), random);
+                        auto group = std::make_shared<chitra::SearchHits>();
+                        group->ranked = true;
+                        for (const qsizetype at : parts[i])
+                            group->keys.add(hits.source(at), hits.id(at));
+                        (i == 0 ? shared->nearby : shared->partial) = group;
+                    }
                 }
                 filter.hits = shared;
                 filter.firstDay = firstDay;
@@ -5841,6 +5849,7 @@ for line in sys.stdin:
                 QVERIFY2(inMemory(hits), where);
                 QCOMPARE(keysOf(*ram), keysOf(*sql));
                 QCOMPARE(ram->nearbyFrom, sql->nearbyFrom);
+                QCOMPARE(ram->partialFrom, sql->partialFrom);
                 nearbyPhotos += ram->size() - ram->ownCount();
                 if (exact) {
                     for (int i = 0; i < sql->size(); ++i)

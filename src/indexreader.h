@@ -74,10 +74,20 @@ public:
         QString id;
         double rank = 0; // FTS5 bm25(): more negative is more relevant
     };
-    // All words must appear, each at the start of a word; "quoted words" as they stand. In no order.
-    bool findText(const QString &words, QVector<TextMatch> *matches);
-    // The words of one match, with some of the text around them.
-    bool textAround(const QString &words, qint64 row, QString *text);
+    // Which photos to find for some words. No photo is in two of these.
+    enum class TextPart {
+        Exact,      // all words appear, each at the start of a word; "quoted words" as they stand
+        WordsApart, // all appear at the start of a word, those in quotes too, anywhere in the text (#992); of those
+                    // in quotes, one under four letters only as a whole word
+        AllButOne,  // all of those but any one
+    };
+    // In no order.
+    bool findText(const QString &words, QVector<TextMatch> *matches, TextPart part = TextPart::Exact);
+    // The parts after the exact one that these words have, the closer first: for a "quoted phrase", or three different
+    // words or more. Without one of two words, hardly anything is asked for.
+    QVector<TextPart> partialParts(const QString &words);
+    // The words of one match, with some of the text around them. partial: those it has, of the other parts.
+    bool textAround(const QString &words, qint64 row, QString *text, bool partial = false);
     // The snippet around the description's words that boosted this ocr row (#594).
     bool evidenceAround(const QString &description, qint64 row, QString *text);
     // Everything the index read in one photo (for `chitra info --ocr`, without starting the worker).

@@ -22,14 +22,13 @@ FocusScope {
     readonly property var themeObj: theme // for the tests
     property bool photosOnly: false
     property real surfaceScale: 1.0
-    // The photos near a searched town, which aren't by date: a last stop below the years (#915). 0: no such stop.
-    property string nearbyTitle: ""
-    property int nearbyCount: 0
-    readonly property bool nearbyActive: activeYear < 0
+    // The groups below a search's own photos, which aren't by date: the last stops, below the years (#915). Each is a
+    // {day, title, count}, and the active one's day is activeYear.
+    property var groupsBelow: []
 
     signal jumpToYearMonthRequested(int year, int month, string label)
     signal jumpToYearRequested(int year)
-    signal jumpToNearbyRequested()
+    signal jumpToGroupBelowRequested(int day)
     signal toggleStyleRequested()
     signal toggleHeatmapPinnedRequested()
 
@@ -103,10 +102,10 @@ FocusScope {
         return groups
     }
 
-    readonly property int nearbyBandHeight: Math.round(24 * surfaceScale)
-    readonly property int nearbyReserve: nearbyCount > 0 ? nearbyBandHeight + 3 + 4 : 0 // divider, gap and the column's spacing
+    readonly property int belowBandHeight: Math.round(24 * surfaceScale)
+    readonly property int belowReserve: groupsBelow.length * (belowBandHeight + 3 + 4) // divider, gap and the column's spacing
     // Usable vertical budget below the top toggle row (derived from root.height to avoid layout loops).
-    readonly property real usableRailHeight: Math.max(0, root.height - 38 - nearbyReserve)
+    readonly property real usableRailHeight: Math.max(0, root.height - 38 - belowReserve)
     // Use the same Label font and localized glyphs as the rows, including fallback fonts.
     Label {
         id: ribbonMonthMeasure
@@ -144,7 +143,7 @@ FocusScope {
             return -1
         if (root.selectedDecade >= 0 && buckets.some(bucket => bucket.decade === root.selectedDecade))
             return root.selectedDecade
-        if (root.nearbyActive)
+        if (root.activeYear < 0)
             return buckets[buckets.length - 1].decade // the one next to it
         if (root.activeYear > 0) {
             const target = Math.floor(root.activeYear / 10) * 10
@@ -681,77 +680,92 @@ FocusScope {
         }
     }
 
-    // The last stop, in either style. Not built without photos nearby.
-    component NearbyStop: Loader {
-        active: false
-        visible: active
-        Layout.fillWidth: true
-        Layout.preferredHeight: root.nearbyBandHeight + 3
-        sourceComponent: Item {
-            Rectangle {
-                objectName: "timelineNearbyDivider"
-                width: parent.width
-                height: 1
-                color: theme.colors.selection
-            }
-            Rectangle {
-                id: nearbyBand
-                objectName: "timelineNearby"
-                readonly property bool lit: root.nearbyActive || activeFocus || nearbyMouse.containsMouse
+    // The last stops, in either style. One isn't built without its group, and stays, with the keyboard, while the counts
+    // change: a list of the groups as the model would make them all anew.
+    component StopsBelow: Repeater {
+        id: stopsBelow
+        required property bool shown
+        model: [-1, -2] // kPartialDay, kNearbyDay
+        delegate: Loader {
+            id: stopBelow
+            required property int modelData
+            readonly property var group: root.groupsBelow.find(group => group.day === modelData)
+            readonly property string title: group?.title ?? ""
+            readonly property int count: group?.count ?? 0
+            readonly property bool partial: modelData === -1
+            readonly property string stopName: partial ? "timelinePartial" : "timelineNearby"
+            readonly property bool current: root.activeYear === modelData
 
-                function activate() {
-                    root.selectDecadeForJump(-1)
-                    root.jumpToNearbyRequested()
+            active: stopsBelow.shown && count > 0
+            visible: active
+            Layout.fillWidth: true
+            Layout.preferredHeight: root.belowBandHeight + 3
+            sourceComponent: Item {
+                Rectangle {
+                    objectName: stopBelow.stopName + "Divider"
+                    width: parent.width
+                    height: 1
+                    color: theme.colors.selection
                 }
-                function scrub() {
-                    root.showCallout(nearbyBand, root.nearbyTitle, root.nearbyCount)
-                    activate()
-                }
+                Rectangle {
+                    id: bandBelow
+                    objectName: stopBelow.stopName
+                    readonly property bool lit: stopBelow.current || activeFocus || bandMouse.containsMouse
 
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                height: root.nearbyBandHeight
-                radius: Math.min(5, theme.radius)
-                color: root.nearbyActive ? theme.colors.selection
-                    : nearbyMouse.containsMouse ? theme.colors.lighter_background
-                    : "transparent"
-                border.width: activeFocus ? 1 : 0
-                border.color: theme.accent
-                activeFocusOnTab: true
+                    function activate() {
+                        root.selectDecadeForJump(-1)
+                        root.jumpToGroupBelowRequested(stopBelow.modelData)
+                    }
+                    function scrub() {
+                        root.showCallout(bandBelow, stopBelow.title, stopBelow.count)
+                        activate()
+                    }
 
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("%1, %2").arg(root.nearbyTitle).arg(root.countText(root.nearbyCount))
-                Accessible.onPressAction: activate()
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: root.belowBandHeight
+                    radius: Math.min(5, theme.radius)
+                    color: stopBelow.current ? theme.colors.selection
+                        : bandMouse.containsMouse ? theme.colors.lighter_background
+                        : "transparent"
+                    border.width: activeFocus ? 1 : 0
+                    border.color: theme.accent
+                    activeFocusOnTab: true
 
-                Keys.onReturnPressed: (event) => { event.accepted = true; activate() }
-                Keys.onEnterPressed: (event) => { event.accepted = true; activate() }
-                Keys.onSpacePressed: (event) => { event.accepted = true; activate() }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("%1, %2").arg(stopBelow.title).arg(root.countText(stopBelow.count))
+                    Accessible.onPressAction: activate()
 
-                Label {
-                    anchors.fill: parent
-                    anchors.leftMargin: 4
-                    anchors.rightMargin: 4
-                    horizontalAlignment: Text.AlignLeft
-                    verticalAlignment: Text.AlignVCenter
-                    elide: Text.ElideRight
-                    fontSizeMode: Text.HorizontalFit
-                    minimumPixelSize: 8
-                    text: qsTr("Nearby")
-                    font.pixelSize: root.yearLabelPx
-                    font.bold: nearbyBand.lit
-                    color: nearbyBand.lit ? theme.accent : theme.colors.muted
-                }
+                    Keys.onReturnPressed: (event) => { event.accepted = true; activate() }
+                    Keys.onEnterPressed: (event) => { event.accepted = true; activate() }
+                    Keys.onSpacePressed: (event) => { event.accepted = true; activate() }
 
-                MouseArea {
-                    id: nearbyMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onEntered: root.showCallout(nearbyBand, root.nearbyTitle, root.nearbyCount)
-                    onPressed: {
-                        nearbyBand.activate()
-                        root.scrubbed = nearbyBand
-                        root.dragging = true
+                    Label {
+                        anchors.fill: parent
+                        anchors.leftMargin: 4
+                        anchors.rightMargin: 4
+                        horizontalAlignment: Text.AlignLeft
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: 8
+                        text: stopBelow.partial ? qsTr("Partial") : qsTr("Nearby")
+                        font.pixelSize: root.yearLabelPx
+                        font.bold: bandBelow.lit
+                        color: bandBelow.lit ? theme.accent : theme.colors.muted
+                    }
+
+                    MouseArea {
+                        id: bandMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onEntered: root.showCallout(bandBelow, stopBelow.title, stopBelow.count)
+                        onPressed: {
+                            bandBelow.activate()
+                            root.scrubbed = bandBelow
+                            root.dragging = true
+                        }
                     }
                 }
             }
@@ -1204,7 +1218,7 @@ FocusScope {
                 }
             }
 
-            NearbyStop { active: root.nearbyCount > 0 && !root.isHeatmap }
+            StopsBelow { shown: !root.isHeatmap }
         }
     }
 
@@ -1348,7 +1362,7 @@ FocusScope {
                     spacing: root.decadeSpacing
 
                     // Derive the budget from the rail, never from the layout sized by these hints.
-                    readonly property real availableHeight: Math.max(0, root.height - 42 - root.nearbyReserve - (heatmapPanel.expanded ? 18 : 0))
+                    readonly property real availableHeight: Math.max(0, root.height - 42 - root.belowReserve - (heatmapPanel.expanded ? 18 : 0))
                     readonly property int activeRowMinH: root.decadeCount > 6 ? 10 : 12
                     readonly property real activeMinH: 18 + root.activeDecadeYears * activeRowMinH + Math.max(0, root.activeDecadeYears - 1)
                     readonly property real activeTargetH: Math.max(
@@ -1489,7 +1503,7 @@ FocusScope {
                 }
             }
 
-            NearbyStop { active: root.nearbyCount > 0 && root.isHeatmap }
+            StopsBelow { shown: root.isHeatmap }
         }
     }
 

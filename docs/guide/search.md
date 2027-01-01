@@ -34,6 +34,10 @@ the others a little further down. Several rare words from the text of a photo, s
 find it without quotes too; a single word needs them. With quoted words and a description together, the
 description only sets the order.
 
+**Quoted words find photos with exactly those words** first. Under **Partial matches** come the photos that have them
+apart and, for three words or more, those with all but one, as one may be hidden or hard to read. The timeline has a
+stop for them, **Partial**, unless no photo has exactly those words: then there is no timeline.
+
 **People are found by likeness,** so a few photos may show someone else.
 [How that works](cli.md#search-by-who-is-in-photos)
 
