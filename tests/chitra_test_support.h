@@ -714,7 +714,7 @@ inline chitra::SearchQuery parseSearch(const QString &typed, const QVector<chitr
     QVector<chitra::SearchTurn> turns;
     for (const QString &words : plain)
         turns << chitra::SearchTurn{words, 0, true, {}};
-    return chitra::readSearch(typed, before, names, locale, thisYear, turns).query;
+    return chitra::readSearch(typed, before, names, locale, QDate(thisYear, 7, 1), turns).query;
 }
 
 // Counts the database pages (SQLite page-cache hits and misses) that statements read on

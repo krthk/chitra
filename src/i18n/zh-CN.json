@@ -1068,11 +1068,19 @@
   "in %Ln": {
     "other": "%Ln 张"
   },
+  "last month": "上个月, 上月",
+  "last week": "上周, 上个星期, 上星期",
+  "last year": "去年",
   "or": "或",
   "or %1": "或 %1",
   "photos of “%1”": "“%1”的照片",
   "seconds": "秒",
+  "this month": "本月, 这个月",
+  "this week": "本周, 这周, 这个星期, 这星期",
+  "this year": "今年",
   "to": "至",
+  "today": "今天, 今日",
+  "yesterday": "昨天, 昨日",
   "“%1” doesn’t take posts any more.": "“%1”不再接受发布内容。",
   "“%1” is full: %Ln photos weren’t posted.": {
     "other": "“%1”已满：%Ln 张照片未发布。"
