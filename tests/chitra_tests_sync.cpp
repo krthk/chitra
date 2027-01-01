@@ -849,7 +849,7 @@ serve(log='fake-sync.commands', auth_resume=auth_resume, sync_start=sync_start)
             backend.applyHeldDeletions();
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(commands("deletions_apply").constLast().value("revision").toInt(), 106);
-            QCOMPARE(backend.totalCount(), 30);
+            QTRY_COMPARE(backend.totalCount(), 30);
             backend.ignoreHeldDeletions();
         }
         // "For now": the next start asks again.
