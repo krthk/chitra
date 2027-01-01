@@ -148,6 +148,23 @@ back to Both when another account takes over the library, and applies on the loa
 connection so the first frame is already filtered. The thumbnail disk projection stays
 on the whole library (`CatalogCounts.wholeLibrary`), because that is what gets cached.
 
+## Bursts (#29)
+
+The sidecar folds the frames of a burst under its top photo: `assets.is_hidden` is 2 for those, 1 for a photo hidden
+in iCloud and 0 for one with a tile of its own. What asks for `is_hidden = 0` (All Photos, search, Places, every count)
+leaves folded frames out through the indexes it had. The exceptions:
+
+- **Views of every frame** (`CatalogFilter::showsFolded()`): Bursts, albums, Recently Deleted and the review of held
+  deletions. The counts of Bursts add the folded frames in a read of their own (`foldedCountSql`), by `idx_assets_burst`,
+  as the partial indexes of visible photos have none. A search that narrows Bursts, by a day for one, has the top photos.
+- **A photo asked for by its id** (`mayLeaveApp`, `chitra info` and `export`, an album's cover): only 1 is refused.
+
+`CatalogCounts.burstCounts` has the number of frames by the top photo's key, for the bursts with a folded frame.
+`PhotoRowModel::setBurstCounts` puts it on that photo's tile (`GridTile.burstCount`) where frames are folded, so no
+photo carries it in RAM. The sidecar says which photo that is (`assets.burst_top`).
+`CatalogDb::loadBurstFrames` reads the frames of one burst, oldest first. The zone is part of what a burst is: both
+libraries can have one of the same id.
+
 ## Grid Scroll, Viewer Open & Drag/Export Flow
 
 ```mermaid

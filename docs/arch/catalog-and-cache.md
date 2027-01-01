@@ -75,7 +75,7 @@ erDiagram
         int local_day "YYYYMMDD in capture-local time"
         int added_epoch_ms "Compared with last_opened_epoch_ms to mark new photos"
         int is_favorite "0 or 1"
-        int is_hidden "0 or 1"
+        int is_hidden "0, 1 = hidden in iCloud, 2 = folded under its burst's top photo (029)"
         int is_deleted "0 or 1 (in Recently Deleted, or gone from iCloud)"
         int in_recently_deleted "1 while iCloud still holds the deleted photo (016)"
         int expunge_epoch_ms "The record's dateExpunged as sent, 0 = not sent (016)"
@@ -87,6 +87,8 @@ erDiagram
         real longitude "NULL when unknown"
         int duration_ms "Video runtime, 0 = unknown"
         int media_kinds "Bitmask of media types (008)"
+        text burst_id "The same for every frame of a burst, or empty (029)"
+        int burst_top "1 for the top photo of a burst (029)"
     }
 
     ASSET_DETAILS {
@@ -248,7 +250,8 @@ sync, after `idle`, and give way: a sync requested meanwhile is queued, the pass
 next batch with the cursor saved, and goes on at the end of that sync. The iCloud menu shows them
 (`background_progress`), but they never count as a sync. The [people](#people-and-face-crops-migration-019)
 and [faces](#faces-confirmed-in-apple-photos-migration-020) passes come after them, and the one for
-[who added a photo](#who-added-a-shared-library-photo-migration-028) last. All ask only for the
+[who added a photo](#who-added-a-shared-library-photo-migration-028) and for
+[bursts](#bursts-migration-029) last. All ask only for the
 fields they read. pyicloud rejects a whole response over one value it can't parse, so an
 unrelated field could otherwise fail the same batch at every sync. Media types show in the
 sidebar, so their pass still sends `catalog_batch`. The UI reads those like any other batch,
@@ -385,7 +388,7 @@ after these rows.
 **Reading.** The crawl, `changes/zone` and the lookups name no fields, so the records they bring
 already hold `contributors`: new and changed photos cost no request. As with details, the UI isn't
 told of a change to these rows alone. Shared Library zones synced before 028 get their rows from a
-resumable `records/lookup` pass like that for details, the last of all, with 50 assets in a request
+resumable `records/lookup` pass like that for details, after the faces, with 50 assets in a request
 and one request at a time: 6,000 for 300,000 photos. It is tracked in
 `sync_zones.contributors_backfilled` / `contributors_backfill_rowid`, and shown as the `details`
 phase of `background_progress`.
@@ -401,6 +404,51 @@ refuse that record alone. An answer that there is none counts as read.
 member stays, with the last name known, when they leave the library or the share record no longer
 names them. Removing or replacing the library deletes both tables' rows, the members last: one cut short
 must not leave a photo with a number that the next member gets.
+
+### Bursts (migration 029)
+
+`assets.burst_id` is iCloud's `burstId`, the same for every frame of a burst (#29). `burstFlags`
+(`asset_details.burst_flags`) says what each frame is:
+
+| Bit | Meaning |
+|---|---|
+| 2 | not picked |
+| 4 | iCloud's default pick |
+| 8 | picked by the user |
+| 16 | the top photo of the stack |
+
+**Folding.** Only the top photo (`burst_top`) has a tile: `is_hidden` is 2 for the frames folded under it.
+`_fold_bursts` in `db.py` is the only code that decides it, in the transaction of each write that can change it
+(a stored photo, a deletion, a favorite), so no reader sees a burst half folded. The top is the frame with bit
+16, or if that is deleted or hidden the one with 4, then 8, then the first taken. Picked and favorite frames
+keep their tiles, as does one without the burst bit in `media_kinds`, which Bursts wouldn't show, and a photo
+hidden in iCloud stays 1 and counts for nothing. A burst is one zone's: another with the same id in the other
+library is folded apart. A photo that leaves its burst has both bursts decided again. A tile that moves counts
+as a change in `catalog_batch`. A frame stored again unchanged stays folded and writes nothing.
+
+**Reading.** iCloud's photo list, which the crawl reads, has only the top photo and the picked frames. The
+others come with `changes/zone` alone. Later bursts therefore arrive whole with the photo delta. For those from
+before the first sync there is a pass, the last of all and shown as the `details` phase of
+`background_progress`. It reads `changes/zone` from the start, one request at a time, for `CPLAsset` records
+with only the fields it needs, and takes many minutes for a large library. A frame the catalog lacks is looked
+up in full, and only then is the position after its page stored (`sync_zones.bursts_sync_token`); one whose
+record can't be parsed is skipped. So an interrupted or throttled pass goes on from the page it was at. It gives
+way like the passes above. A live photo of the zone gets only its `burst_id` and `burst_flags`.
+
+If the position of the photos' delta expires, the crawl that replaces it doesn't see what became of the folded
+frames either. So the pass also looks up the frames of iCloud that the catalog has as deleted, as waiting for the
+user to confirm that, in the other library, or with another favorite or hidden state, and finds the deleted ones that
+the catalog still shows. It stores those deletions only once every zone that owed its bursts is read to the end: the
+mass-delete guard must see them all at once, and a frame that left one library may turn up in the other. Until then
+the position stays before the first of them, so a pass cut short finds them again. The guard counts what the same sync
+deleted before the pass as part of the wave.
+
+- Before the pages, the photos of bursts synced before 029 are looked up for their `burst_id`, 50 to a request. Otherwise a
+  frame would show as its burst's top photo until the reading got to the real one.
+- A zone that never had a photo of a burst asks for nothing, as the list has the top photo of each. That needs the media types, so
+  the pass waits until theirs is done.
+- `bursts_backfilled` is 0 while there is something to read: migration 029 and every crawl leave it so, a new library's too.
+  After a later crawl the pass goes on from its position, or from the start if iCloud refuses that.
 
 ### Schema Migrations (F0.3)
 

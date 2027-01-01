@@ -114,11 +114,29 @@ QString libraryCountSql(const QString &key, const QString &indexHint, const QStr
 }
 
 // Which rows a view is made of: live photos that aren't hidden, or (Recently Deleted) the
-// deleted ones iCloud still holds. Hidden photos stay out of both: no view shows them yet. prefix is the assets table alias ("a." or empty).
+// deleted ones iCloud still holds. Hidden photos (is_hidden 1) stay out of both: no view shows them yet. Frames
+// folded under their burst's top photo (2) are in some. prefix is the assets table alias ("a." or empty).
 QString visibleSql(const CatalogFilter &filter, QLatin1String prefix) {
-    if (filter.deletedOnly)
-        return QStringLiteral("%1in_recently_deleted != 0 AND %1is_deleted = 1 AND %1is_hidden = 0").arg(prefix);
-    return QStringLiteral("%1is_deleted = 0 AND %1is_hidden = 0").arg(prefix);
+    return (filter.deletedOnly ? QStringLiteral("%1in_recently_deleted != 0 AND %1is_deleted = 1 AND ").arg(prefix)
+                               : QStringLiteral("%1is_deleted = 0 AND ").arg(prefix))
+        + (filter.isBursts() ? QStringLiteral("%1is_hidden IN (0, 2)") : filter.showsFolded() ? QStringLiteral("%1is_hidden != 1")
+                                                                       : QStringLiteral("%1is_hidden = 0")).arg(prefix);
+}
+
+// The rows of a view that its counts read. Bursts adds its folded frames apart (foldedCountSql), as the
+// indexes of visible photos that libraryCountSql() counts from have none.
+QString countedSql(const CatalogFilter &filter) {
+    return (filter.isBursts() ? QStringLiteral("is_deleted = 0 AND is_hidden = 0") : visibleSql(filter, QLatin1String("")))
+        + viewFilterSql(filter, QLatin1String(""));
+}
+
+// COUNT(*) of the folded frames that Bursts shows, grouped by `key` unless it is empty. `source` is ?1.
+QString foldedCountSql(const QString &key, const QString &source, bool hasSharedAlbums, Library library) {
+    return QStringLiteral("SELECT %1COUNT(*) FROM assets INDEXED BY idx_assets_burst WHERE burst_id != '' AND is_deleted = 0 "
+                          "AND is_hidden = 2 AND (media_kinds & %2) != 0")
+               .arg(key.isEmpty() ? QString() : key + QStringLiteral(", ")).arg(int(MediaBurst))
+        + sourceSql(source, QLatin1String("source_id"), hasSharedAlbums) + librarySql(library, QLatin1String(""))
+        + (key.isEmpty() ? QString() : QStringLiteral(" GROUP BY ") + key);
 }
 
 // How long a statement waits for chitra-sync's write lock. Reads never wait (WAL); a
@@ -539,10 +557,11 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
             "SELECT a.local_day, COUNT(*) "
             "FROM album_assets aa "
             "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
-            "WHERE aa.source_id IN (?1, 'upload') AND aa.album_id = ?2 AND a.is_deleted = 0 AND a.is_hidden = 0%1 "
-            "GROUP BY a.local_day ORDER BY a.local_day DESC;").arg(librarySql(library, QLatin1String("a.")));
+            "WHERE aa.source_id IN (?1, 'upload') AND aa.album_id = ?2 AND %1%2 "
+            "GROUP BY a.local_day ORDER BY a.local_day DESC;")
+                  .arg(visibleSql(filter, QLatin1String("a.")), librarySql(library, QLatin1String("a.")));
     } else {
-        const QString where = visibleSql(filter, QLatin1String("")) + viewFilterSql(filter, QLatin1String(""));
+        const QString where = countedSql(filter);
         if (filter.deletedOnly) // its partial index holds source_id, zone_name and only these rows
             sql = QStringLiteral("SELECT local_day, COUNT(*) FROM assets INDEXED BY idx_assets_recently_deleted "
                                  "WHERE %1%2%3 GROUP BY local_day")
@@ -553,6 +572,9 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
                       .arg(where, librarySql(library, QLatin1String("")));
         else
             sql = libraryCountSql(QStringLiteral("local_day"), QString(), where, hasSharedAlbumsSourceLocked(), library);
+        if (filter.isBursts())
+            sql = QStringLiteral("WITH days(local_day, n) AS (%1 UNION ALL %2) SELECT local_day, SUM(n) FROM days GROUP BY local_day")
+                      .arg(sql, foldedCountSql(QStringLiteral("local_day"), filter.sourceId, hasSharedAlbumsSourceLocked(), library));
         sql += QStringLiteral(" ORDER BY local_day DESC;");
     }
 
@@ -592,12 +614,13 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         "       COALESCE(m.filename LIKE '%.png', 0) "
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id ");
+    const QString visible = visibleSql(filter, QLatin1String("a."));
     if (filter.hits) {
         // Each photo found by primary key, as query::Catalog::match does.
         sql.replace(QLatin1String("FROM assets a "),
                     QLatin1String("FROM json_each(?5) r CROSS JOIN assets a ON a.source_id = json_extract(r.value, '$[0]') "
                                   "AND a.asset_id = json_extract(r.value, '$[1]') "));
-        sql += QStringLiteral("WHERE a.is_deleted = 0 AND a.is_hidden = 0") + viewFilterSql(filter, QLatin1String("a."));
+        sql += QStringLiteral("WHERE ") + visible + viewFilterSql(filter, QLatin1String("a."));
     } else if (filter.isAlbum()) {
         // Files waiting to upload into the album are members too, as 'upload' placeholders.
         // An album reads its memberships first and each asset by primary key; CROSS JOIN
@@ -605,7 +628,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         sql.replace(QLatin1String("FROM assets a "),
                     QLatin1String("FROM album_assets aa "
                                   "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "));
-        sql += QStringLiteral("WHERE aa.source_id IN (?3, 'upload') AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0");
+        sql += QStringLiteral("WHERE aa.source_id IN (?3, 'upload') AND aa.album_id = ?4 AND ") + visible;
         if (afterRowid >= 0)
             sql += QStringLiteral(" AND a.rowid > ?2");
     } else {
@@ -615,12 +638,12 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
             // Its partial index holds only these rows; the planner would otherwise walk every
             // deleted row (all the photos ever removed) through idx_assets_active_sort.
             sql.replace(QLatin1String("FROM assets a "), QLatin1String("FROM assets a INDEXED BY idx_assets_recently_deleted "));
-            sql += QStringLiteral("WHERE ") + visibleSql(filter, QLatin1String("a."))
+            sql += QStringLiteral("WHERE ") + visible
                 + (afterRowid >= 0 ? QStringLiteral(" AND a.rowid > ?2") : QString());
         } else if (afterRowid >= 0)
-            sql += QStringLiteral("WHERE a.rowid > ?2 AND +a.is_deleted = 0 AND +a.is_hidden = 0");
+            sql += QStringLiteral("WHERE a.rowid > ?2 AND ") + visibleSql(filter, QLatin1String("+a."));
         else
-            sql += QStringLiteral("WHERE a.is_deleted = 0 AND a.is_hidden = 0");
+            sql += QStringLiteral("WHERE ") + visible;
         sql += sourceSql(filter.sourceId, QLatin1String("a.source_id"), hasSharedAlbumsSourceLocked());
         sql += viewFilterSql(filter, QLatin1String("a."));
     }
@@ -661,7 +684,7 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
 bool CatalogDb::mayLeaveApp(const QString &sourceId, const QString &assetId) const {
     QMutexLocker locker(&m_mutex);
     return SqlStatement(m_db, "SELECT 1 FROM assets a JOIN sources s ON s.source_id = a.source_id "
-                              "WHERE a.source_id = ?1 AND a.asset_id = ?2 AND a.is_deleted = 0 AND a.is_hidden = 0 "
+                              "WHERE a.source_id = ?1 AND a.asset_id = ?2 AND a.is_deleted = 0 AND a.is_hidden != 1 "
                               "AND s.kind IN ('icloud', 'icloud_shared') AND NOT EXISTS "
                               "(SELECT 1 FROM pending_deletions WHERE source_id = ?1 AND asset_id = ?2);")
         .bind(sourceId, assetId)
@@ -753,7 +776,7 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
         hint = QStringLiteral(" INDEXED BY idx_assets_added");
     else if (filter.editedOnly)
         hint = QStringLiteral(" INDEXED BY idx_assets_edited");
-    const QString where = visibleSql(filter, QLatin1String("")) + viewFilterSql(filter, QLatin1String(""));
+    const QString where = countedSql(filter);
     const Library library = filter.viewLibrary();
     QString sql;
     if (filter.deletedOnly) { // its partial index holds source_id, zone_name and only these rows
@@ -774,6 +797,8 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
     } else {
         sql = libraryCountSql(QString(), hint, where, hasSharedAlbumsSourceLocked(), library);
     }
+    if (filter.isBursts())
+        sql = QStringLiteral("SELECT (%1) + (%2)").arg(sql, foldedCountSql({}, sourceFilter, hasSharedAlbumsSourceLocked(), library));
     return Read(m_db, sql, m_readFailed).bind(sourceFilter).number();
 }
 
@@ -781,7 +806,7 @@ QHash<QString, qint64> CatalogDb::loadDeletedExpiry() const {
     QMutexLocker locker(&m_mutex);
     QHash<QString, qint64> out;
     Read stmt(m_db, "SELECT source_id, asset_id, expunge_epoch_ms FROM assets INDEXED BY idx_assets_recently_deleted "
-                    "WHERE in_recently_deleted != 0 AND is_deleted = 1 AND is_hidden = 0 AND expunge_epoch_ms > 0;",
+                    "WHERE in_recently_deleted != 0 AND is_deleted = 1 AND is_hidden != 1 AND expunge_epoch_ms > 0;",
               m_readFailed);
     while (stmt.next())
         out.insert(stmt.text(0) + QLatin1Char('|') + stmt.text(1), stmt.integer(2));
@@ -856,8 +881,8 @@ int CatalogDb::countAlbumAssets(const CatalogFilter &filter) const {
     const QString sql = QStringLiteral(
         "SELECT COUNT(*) FROM album_assets aa "
         "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
-        "WHERE aa.source_id IN (?1, 'upload') AND aa.album_id = ?2 AND a.is_deleted = 0 AND a.is_hidden = 0")
-        + librarySql(filter.viewLibrary(), QLatin1String("a."));
+        "WHERE aa.source_id IN (?1, 'upload') AND aa.album_id = ?2 AND ")
+        + visibleSql(filter, QLatin1String("a.")) + librarySql(filter.viewLibrary(), QLatin1String("a."));
     return Read(m_db, sql, m_readFailed).bind(filter.albumSourceId, filter.albumId).number();
 }
 
@@ -916,7 +941,7 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter, Library li
         "                           THEN aa.added_epoch_ms ELSE a.capture_epoch_ms END) AS last_ms "
         "           FROM album_assets aa "
         "           CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
-        "           WHERE a.is_deleted = 0 AND a.is_hidden = 0%1 "
+        "           WHERE a.is_deleted = 0 AND a.is_hidden != 1%1 "
         "           GROUP BY aa.source_id, aa.album_id) c "
         "       ON c.source_id = al.source_id AND c.album_id = al.album_id "
         "WHERE al.is_deleted = 0")
@@ -1011,6 +1036,36 @@ QVector<int> CatalogDb::countMediaKinds(Library library) const {
                 out[i] += count;
         }
     }
+    out[qCountTrailingZeroBits(unsigned(MediaBurst))] // whose view has the folded frames too
+        += Read(m_db, foldedCountSql({}, {}, hasSharedAlbumsSourceLocked(), library), m_readFailed).number();
+    return out;
+}
+
+QHash<QString, int> CatalogDb::loadBurstCounts() const {
+    QMutexLocker locker(&m_mutex);
+    QHash<QString, int> out;
+    // Two libraries can each have the burst. The top photo is the sidecar's choice (_fold_bursts in db.py).
+    Read stmt(m_db, "SELECT a.source_id, MAX(CASE WHEN a.burst_top != 0 THEN a.asset_id END) AS top, COUNT(*) "
+                    "FROM assets a INDEXED BY idx_assets_burst "
+                    "WHERE a.burst_id != '' AND a.is_deleted = 0 AND a.is_hidden != 1 "
+                    "GROUP BY a.burst_id, a.source_id, a.zone_name HAVING MAX(a.is_hidden) = 2 AND top IS NOT NULL;",
+              m_readFailed);
+    while (stmt.next())
+        out.insert(stmt.text(0) + QLatin1Char('|') + stmt.text(1), stmt.integer(2));
+    return out;
+}
+
+QVector<LightAsset> CatalogDb::loadBurstFrames(const QString &sourceId, const QString &assetId) const {
+    QMutexLocker locker(&m_mutex);
+    QVector<LightAsset> out;
+    // The unary + keeps SQLite on idx_assets_burst.
+    SqlStatement stmt(m_db, CHITRA_LIGHT_ASSETS
+                      "WHERE a.burst_id != '' AND a.burst_id = (SELECT burst_id FROM assets WHERE source_id = ?1 AND asset_id = ?2) "
+                      "AND +a.source_id = ?1 AND a.zone_name = (SELECT zone_name FROM assets WHERE source_id = ?1 AND asset_id = ?2) "
+                      "AND +a.is_deleted = 0 AND +a.is_hidden != 1 ORDER BY a.capture_epoch_ms, a.asset_id;");
+    stmt.bind(sourceId, assetId);
+    while (stmt.next())
+        out.push_back(rowToLightAsset(stmt));
     return out;
 }
 

@@ -226,6 +226,14 @@ struct CatalogFilter {
     int lastDay = 0;
 
     bool isAlbum() const { return !albumId.isEmpty(); }
+    // The Bursts view, or a search for nothing but bursts, which shows the same. One narrowed by anything else isn't.
+    bool isBursts() const {
+        return mediaKinds == MediaBurst && !favoritesOnly && !hits && firstDay == 0 && lastDay == 0 && addedSinceMs == 0
+            && !editedOnly && !deletedOnly && !heldDeletionsOnly && !isAlbum();
+    }
+    // Every frame of a burst has a tile of its own here, also those folded under its top photo elsewhere
+    // (assets.is_hidden = 2): these views are about the frames, or are lists the user made or has to check.
+    bool showsFolded() const { return isBursts() || isAlbum() || deletedOnly || heldDeletionsOnly; }
     // The library this view's photos are held to. Shared Albums belong to neither one, so
     // the choice doesn't reach into them. Nor into the review of held deletions: Apply takes
     // them all, so the user must see them all.
@@ -264,6 +272,8 @@ struct CatalogCounts {
     // Read only for the Recently Deleted view: compositeKey -> iCloud's dateExpunged (ms),
     // for the photos that have one. The grid's LightAsset doesn't carry it.
     QHash<QString, qint64> deletedExpiry;
+    // The bursts in every library: compositeKey of the top photo -> frames (CatalogDb::loadBurstCounts).
+    QHash<QString, int> burstCounts;
     QVector<SourceInfo> sources; // sidebar sources with live item counts
     QVector<NamedPerson> people; // everyone with a name, pets too; the same in every library
 };

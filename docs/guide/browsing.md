@@ -70,7 +70,8 @@ opens Chitra's sign-in.
   photo from then.
 - **Media Types** in the sidebar: Videos, Live Photos, Portraits, Panoramas, Time-lapse,
   Slo-mo, Bursts, Screenshots and Animated GIFs, as iCloud classifies them, plus
-  Recently Added (the last 30 days) and Edited.
+  Recently Added (the last 30 days) and Edited. **Bursts** shows every frame of a burst, as albums do;
+  elsewhere you see its top photo and the frames you picked.
 - **Places** (`P`): explore photo locations and search places on a bundled offline map. Accents don’t matter (`zurich` finds *Zürich*), places where you have photos come first among those of the same name, and a small typo still finds the closest names. A place you search for is marked with its name.
   Results say which state and country a city is in, to tell places that share a name apart.
 - **Recently Deleted**: see what is in iCloud's Recently Deleted, deleted here or on

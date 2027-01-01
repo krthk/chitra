@@ -169,7 +169,7 @@ InfoReader::Photo InfoReader::photo(const LightAsset &asset, Library library, bo
         SqlStatement rows(m_db->handle(),
             "SELECT al.album_id, al.title, al.item_count, a.asset_id, " CHITRA_THUMB_KEY("a", "m") " FROM album_assets aa "
             "INDEXED BY idx_album_assets_asset CROSS JOIN albums al ON al.source_id = aa.source_id AND al.album_id = aa.album_id "
-            "LEFT JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id AND a.is_deleted = 0 AND a.is_hidden = 0 "
+            "LEFT JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id AND a.is_deleted = 0 AND a.is_hidden != 1 "
             "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
             "WHERE aa.source_id = ? AND aa.asset_id = ? AND al.is_deleted = 0 AND al.kind != 'folder' AND al.title != '' "
             "ORDER BY al.title COLLATE NOCASE, al.album_id");
@@ -324,7 +324,7 @@ InfoReader::Summary InfoReader::summary(const GridPhotos &photos, const std::fun
             "SELECT c.source_id, c.album_id, al.title, c.n, a.asset_id, " CHITRA_THUMB_KEY("a", "m") " FROM (SELECT aa.source_id, aa.album_id, "
             "COUNT(*) AS n FROM json_each(?) k CROSS JOIN album_assets aa INDEXED BY idx_album_assets_asset ON aa.source_id = k.value ->> 0 "
             "AND aa.asset_id = k.value ->> 1 GROUP BY 1, 2) c CROSS JOIN albums al ON al.source_id = c.source_id AND al.album_id = c.album_id "
-            "LEFT JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id AND a.is_deleted = 0 AND a.is_hidden = 0 "
+            "LEFT JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id AND a.is_deleted = 0 AND a.is_hidden != 1 "
             "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
             "WHERE al.is_deleted = 0 AND al.kind != 'folder' AND al.title != ''");
         rows.bind(keys);

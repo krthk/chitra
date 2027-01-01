@@ -1582,6 +1582,7 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     m_countsLoaded = true;
     const CatalogCounts before = m_counts;
     m_counts = counts;
+    m_rowModel.setBurstCounts(currentFilter().showsFolded() ? QHash<QString, int>() : counts.burstCounts);
     const bool peopleChanged = counts.people != before.people;
     const bool countsChanged = counts.all != before.all || counts.wholeLibrary != before.wholeLibrary
         || counts.favorites != before.favorites || counts.geo != before.geo || counts.mediaKinds != before.mediaKinds

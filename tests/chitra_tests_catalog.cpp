@@ -91,6 +91,8 @@ struct LoadedLibrary {
         QStringList expiry;
         for (auto it = c.deletedExpiry.cbegin(); it != c.deletedExpiry.cend(); ++it)
             expiry << it.key() + ' ' + QString::number(it.value());
+        for (auto it = c.burstCounts.cbegin(); it != c.burstCounts.cend(); ++it)
+            expiry << it.key() + " burst " + QString::number(it.value());
         expiry.sort(); // a hash's order
         out.albums << expiry;
         return out;
@@ -173,7 +175,7 @@ const chitra::Library kLibraries[] = {chitra::Library::Both, chitra::Library::Pe
 
 // A catalog with rows in every table and something for every view, count, album, place and preview to show:
 // Shared Library and Shared Album photos, favorites, edits, videos, places, Recently Deleted, held deletions,
-// a photo iCloud lists no picture for, named people with faces, and what was downloaded.
+// a photo iCloud lists no picture for, a burst, named people with faces, and what was downloaded.
 bool seedEveryTable(const QString &dbPath) {
     const QVector<SyncRow> rows = syncRows("a", QDate(2026, 11, 30), 4, 6);
     if (!seedICloudCatalog(dbPath, rows))
@@ -186,6 +188,8 @@ bool seedEveryTable(const QString &dbPath) {
         "UPDATE assets SET has_adjustments = 1, edited_checksum = 'e' WHERE asset_id IN (" + id(2) + ", " + id(9) + ");"
         "UPDATE assets SET is_deleted = 1, in_recently_deleted = 1, expunge_epoch_ms = 99 WHERE asset_id IN (" + id(3) + ", " + id(10) + ");"
         "UPDATE assets SET is_hidden = 1 WHERE asset_id = " + id(11) + ";"
+        "UPDATE assets SET burst_id = 'b', media_kinds = 64, burst_top = asset_id = " + id(18) + ", is_hidden = 2 * (asset_id = " + id(19) + ") WHERE asset_id IN ("
+            + id(18) + ", " + id(19) + ", " + id(20) + ");"
         "UPDATE assets SET duration_ms = 61000 WHERE asset_id = " + id(4) + ";"
         "UPDATE masters SET item_type = 'video' WHERE master_id = 'm-' || " + id(4) + ";"
         "UPDATE masters SET thumb_checksum = '', medium_checksum = '' WHERE master_id = 'm-' || " + id(5) + ";"
@@ -235,7 +239,7 @@ bool seedEveryTable(const QString &dbPath) {
 
 // Every kind of view the grid shows, in each library.
 QVector<chitra::CatalogFilter> everyKindOfView() {
-    QVector<chitra::CatalogFilter> views(13);
+    QVector<chitra::CatalogFilter> views(14);
     views[1].sourceId = "icloud";
     views[2].favoritesOnly = true;
     views[3].mediaKinds = 1;
@@ -255,6 +259,7 @@ QVector<chitra::CatalogFilter> everyKindOfView() {
     views[10].hits = hits;
     views[11].firstDay = 20261129;
     views[12].sourceId = "icloud_shared";
+    views[13].mediaKinds = chitra::MediaBurst;
     QVector<chitra::CatalogFilter> out;
     for (const chitra::Library library : kLibraries) {
         for (chitra::CatalogFilter view : views) {
@@ -286,6 +291,9 @@ QString everythingKeptByRevision(const QString &dbPath) {
     QStringList expiring;
     for (auto it = expiry.cbegin(); it != expiry.cend(); ++it)
         expiring << QStringLiteral("expiry %1 %2").arg(it.key()).arg(it.value());
+    const QHash<QString, int> bursts = db.loadBurstCounts();
+    for (auto it = bursts.cbegin(); it != bursts.cend(); ++it)
+        expiring << QStringLiteral("burst %1 %2").arg(it.key()).arg(it.value());
     expiring.sort(); // a hash's order
     out << expiring;
     for (const chitra::Library chosen : kLibraries) {
@@ -1628,6 +1636,85 @@ private slots:
             QVERIFY2(aimedWrites > 80 && changedRows * 5 > aimedWrites * 2,
                      (QByteArray::number(changedRows) + " of " + QByteArray::number(aimedWrites)).constData());
         }
+    }
+
+    // A sync folds and unfolds the frames of a burst (#29) in place. Between two updates the grid gets each of
+    // these, with the count of the stack, as a library opened afresh shows it.
+    void framesFoldAndUnfoldBetweenUpdates() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("a", QDate(2026, 11, 30), 2, 5);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const auto id = [&](int i) { return "'" + rows[i].id.toUtf8() + "'"; };
+        QVERIFY(execSql(dbPath, "UPDATE assets SET burst_id = 'b', media_kinds = 64 WHERE asset_id IN (" + id(1) + ", " + id(2) + ", " + id(3) + ");"
+                                "UPDATE assets SET burst_top = 1 WHERE asset_id = " + id(2) + ";"));
+        LoadedLibrary app(dbPath);
+        app.open();
+        QCOMPARE(app.model.totalAssets(), 10);
+        QVERIFY(app.counts.burstCounts.isEmpty());
+        const auto update = [&](bool verify, const chitra::CatalogFilter &filter = {}) { // during a sync, or at its end
+            const int before = app.done;
+            app.loader.startUpdate(1, filter, 1, 1, app.model.snapshot(), verify);
+            return app.waitFor(before + 1, app.albumReads);
+        };
+        const QString top = "icloud|" + rows[2].id;
+        struct Step { QByteArray sql; int shown; int stack; };
+        const QByteArray insertFrame = "INSERT INTO assets (source_id, asset_id, zone_name, local_day, capture_epoch_ms, burst_id, media_kinds, is_hidden) ";
+        const QVector<Step> steps{
+            {"UPDATE assets SET is_hidden = 2 WHERE asset_id IN (" + id(1) + ", " + id(3) + ");", 8, 3},
+            {"UPDATE assets SET is_hidden = 0 WHERE asset_id = " + id(3) + ";", 9, 3}, // picked: a tile of its own, and still of the burst
+            // New frames: one folded, one picked, as the sidecar inserts them.
+            {insertFrame + "VALUES ('icloud', 'new-folded', 'PrimarySync', 20261130, 5, 'b', 64, 2),"
+                           " ('icloud', 'new-picked', 'PrimarySync', 20261130, 6, 'b', 64, 0);", 10, 5},
+            // As many leave as come: only reading every row tells, which the end of a sync does.
+            {"UPDATE assets SET is_hidden = 2 - is_hidden WHERE asset_id IN (" + id(1) + ", " + id(3) + ");", 10, 5},
+            {"UPDATE assets SET is_hidden = 0 WHERE burst_id = 'b';", 12, 0},
+        };
+        for (const Step &step : steps) {
+            QVERIFY(execSql(dbPath, step.sql));
+            QVERIFY(update(false));
+            QCOMPARE(app.model.totalAssets(), step.shown);
+            QCOMPARE(app.counts.all, step.shown);
+            QCOMPARE(app.counts.burstCounts.value(top), step.stack);
+            app.idle();
+            QVERIFY2(app.shown() == LoadedLibrary::freshlyShown(dbPath), step.sql.constData());
+            QCOMPARE(app.model.totalAssets(), step.shown);
+        }
+
+        // Bursts has them all whatever is folded: a new folded frame comes with the new rows, without reading them all.
+        chitra::CatalogFilter bursts;
+        bursts.mediaKinds = chitra::MediaBurst;
+        app.show(bursts);
+        QCOMPARE(app.model.totalAssets(), 5);
+        LibraryReads reads;
+        LoadedLibrary watched(dbPath);
+        watched.open(bursts);
+        const int full = reads.count(LibraryReads::Grid);
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 2 WHERE burst_id = 'b' AND asset_id != " + id(2) + ";"
+                                + insertFrame + "VALUES ('icloud', 'later', 'PrimarySync', 20261130, 7, 'b', 64, 2);"));
+        watched.loader.startUpdate(1, bursts, 1, 1, watched.model.snapshot(), false);
+        QVERIFY(watched.waitFor(2, 1));
+        QCOMPARE(reads.count(LibraryReads::Grid), full);
+        QCOMPARE(watched.model.totalAssets(), 6);
+        QCOMPARE(watched.counts.mediaKinds.value(6), 6);
+        QVERIFY(watched.shown().photos == LoadedLibrary::freshlyShown(dbPath, bursts).photos);
+    }
+
+    // The top photo of a burst moves between two frames that both have a tile (#29): the grid's photos stay as they are.
+    void theStackCountFollowsTheTopPhoto() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("a", QDate(2026, 11, 30), 1, 4);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const auto id = [&](int i) { return "'" + rows[i].id.toUtf8() + "'"; };
+        QVERIFY(execSql(dbPath, "UPDATE assets SET burst_id = 'b', media_kinds = 64, burst_top = asset_id = " + id(0) + ","
+                                " is_hidden = 2 * (asset_id = " + id(3) + ");"));
+        LoadedLibrary app(dbPath);
+        app.open();
+        QCOMPARE(app.counts.burstCounts, (QHash<QString, int>{{"icloud|" + rows[0].id, 4}}));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET burst_top = asset_id = " + id(1) + ";"));
+        app.idle();
+        QCOMPARE(app.counts.burstCounts, (QHash<QString, int>{{"icloud|" + rows[1].id, 4}}));
     }
 
     // End to end: a sync that brought nothing reads neither the grid, the albums nor the open map again, and

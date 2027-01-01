@@ -180,6 +180,49 @@ def _store_contributors(cur: sqlite3.Cursor, photos: dict[str, tuple[str, tuple[
     cur.executemany("INSERT INTO asset_contributors (asset_row, member) VALUES (?, ?)", new)
 
 
+def _fold_bursts(cur: sqlite3.Cursor, burst_ids: Iterable[str]) -> int:
+    """Decide which frame of each of these bursts is its top photo (``burst_top``), which have a tile of their
+    own (``is_hidden`` 0) and which are folded under the top one (2), and return how many that changed. The
+    only code that decides it (029).
+
+    The top is iCloud's (burst_flags 16), or if that is gone its default pick (4), one the user picked
+    (8), or the first. Picked and favorite frames keep their tiles, and so does one that iCloud doesn't count
+    as a burst's (media_kinds), which Bursts wouldn't show. Deleted photos, and those hidden in iCloud, are
+    left out: none of them is the top one.
+
+    Call it in the transaction of any write that can change this, so that nobody reads what is in between."""
+    if not (names := [b for b in burst_ids if b]):
+        return 0
+    # INDEXED BY: left to itself SQLite goes through every live photo.
+    return cur.execute(
+        """
+        UPDATE assets SET burst_top = frames.top, is_hidden = frames.hidden FROM (
+            SELECT id, live AND nth = 1 AS top, CASE WHEN NOT live THEN is_hidden WHEN own OR nth = 1 THEN 0 ELSE 2 END AS hidden
+            FROM (
+                SELECT a.rowid AS id, a.is_hidden, a.is_deleted = 0 AND a.is_hidden != 1 AS live,
+                       a.is_favorite != 0 OR a.media_kinds & 64 = 0 OR coalesce(d.burst_flags, 0) & 8 != 0 AS own,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY a.burst_id, a.zone_name, a.is_deleted = 0 AND a.is_hidden != 1
+                           ORDER BY d.burst_flags & 16 DESC, d.burst_flags & 4 DESC, d.burst_flags & 8 DESC,
+                                    a.capture_epoch_ms, a.asset_id) AS nth
+                FROM json_each(?) j
+                CROSS JOIN assets a INDEXED BY idx_assets_burst ON a.burst_id = j.value AND a.burst_id != ''
+                LEFT JOIN asset_details d ON d.source_id = a.source_id AND d.asset_id = a.asset_id
+                WHERE a.source_id = 'icloud')
+        ) AS frames
+        WHERE assets.rowid = frames.id AND (assets.burst_top != frames.top OR assets.is_hidden != frames.hidden)
+        """, (json.dumps(names),)).rowcount
+
+
+def _bursts_of(cur: sqlite3.Cursor, asset_ids: list[str]) -> list[str]:
+    """The bursts these photos are stored as frames of. Ask before a write that may take one out of its
+    burst: folded frames whose top photo left would otherwise be in no view."""
+    return [r[0] for r in cur.execute(
+        "SELECT DISTINCT a.burst_id FROM json_each(?) j"
+        " CROSS JOIN assets a ON a.source_id = 'icloud' AND a.asset_id = j.value WHERE a.burst_id != ''",
+        (json.dumps(asset_ids),))]
+
+
 @dataclass
 class AssetRow:
     source_id: str
@@ -212,6 +255,8 @@ class AssetRow:
     expunge_epoch_ms: int = 0  # the record's dateExpunged as sent; 0 = not sent
     details: AssetDetails | None = None  # None for Shared Albums, whose records have none
     contributors: tuple[str, ...] | None = None  # who added it (028), by userRecordName; None: not known, keep what is stored
+    burst_id: str = ""  # the same for every frame of a burst (029)
+    burst_top: int = 0  # no record says it: _fold_bursts() decides
 
 
 _MASTER_COLUMNS: dict[str, str | None] = {
@@ -222,8 +267,12 @@ _UPSERT_MASTERS = _upsert("masters", "source_id, master_id", _MASTER_COLUMNS)
 _master_values = attrgetter("source_id", "master_id", *_MASTER_COLUMNS)
 _ASSET_COLUMNS: dict[str, str | None] = {
     **dict.fromkeys(("zone_name", "master_id", "capture_epoch_ms", "tz_offset_sec", "local_day", "is_favorite",
-                     "is_hidden", "is_live_photo", "has_adjustments", "edited_checksum", "edited_thumb_checksum",
-                     "media_kinds", "in_recently_deleted"), ""),
+                     "is_live_photo", "has_adjustments", "edited_checksum", "edited_thumb_checksum",
+                     "media_kinds", "in_recently_deleted", "burst_id"), ""),
+    # A record says nothing of the 2 of a folded frame, nor which is the top photo: both stay while the photo
+    # is of the same burst, for _fold_bursts() to decide on.
+    "is_hidden": "!= 0 OR assets.is_hidden != 2 OR excluded.burst_id != assets.burst_id",
+    "burst_top": "!= 0 OR excluded.burst_id != assets.burst_id",
     "added_epoch_ms": None, "latitude": "IS NOT NULL", "longitude": "IS NOT NULL", "duration_ms": "> 0",
     "is_deleted": "< assets.is_deleted",
 }
@@ -286,6 +335,8 @@ class ZoneState:
     contributors_backfilled: bool = False
     contributors_backfill_rowid: int = 0
     members_read: bool = False
+    bursts_backfilled: bool = False
+    bursts_sync_token: str | None = None
 
 
 @dataclass(frozen=True)
@@ -345,6 +396,9 @@ _GONE_FOR_GOOD = ("a.is_deleted = 1 AND a.in_recently_deleted = 0 AND EXISTS (SE
 
 # Of an assets row: the photo has edits, and can be looked at (Recently Deleted shows what is in it).
 _EDITED_SQL = "has_adjustments = 1 AND (is_deleted = 0 OR in_recently_deleted = 1)"
+
+# Of an assets row ``a``: live, and iCloud says it is of a burst (MEDIA_BURST in records.py).
+_OF_A_BURST_SQL = "a.media_kinds & 64 != 0"
 
 
 def _upsert_sql(table: str, row: type, extra: str = "") -> str:
@@ -637,7 +691,8 @@ class SyncDatabase:
         source_id: str = "icloud",
     ) -> None:
         # A zone first written by this code stores every asset's kinds, details, edits and contributors as it
-        # crawls; only rows that migrations 008, 017, 027 and 028 found need the backfills.
+        # crawls; only rows that migrations 008, 017, 027 and 028 found need the backfills. What a crawl
+        # doesn't see (people, faces, the rest of each burst) a new zone owes, as the columns' defaults say.
         new = {"crawl_offset": crawl_offset, "media_kinds_backfilled": media_kinds_backfilled,
                "details_backfilled": details_backfilled, "edits_backfilled": edits_backfilled,
                "contributors_backfilled": contributors_backfilled}
@@ -702,8 +757,8 @@ class SyncDatabase:
         """Insert or update a batch of assets and masters in a single WAL transaction.
 
         Returns ``(changed_active, changed_deleted)`` reflecting only rows that were actually
-        inserted or modified. A change to ``asset_details`` alone doesn't count: nothing on
-        screen depends on it, and the counts make the UI reload.
+        inserted or modified, or whose place in a burst changed (_fold_bursts). A change to
+        ``asset_details`` alone doesn't count otherwise: the counts make the UI reload.
 
         A row marked deleted never takes down a photo that is live in the catalog: that
         deletion is recorded for ``settle_deletions()``. A live row brings a photo back and
@@ -725,19 +780,21 @@ class SyncDatabase:
         assets = [(*_asset_values(r), r.expunge_epoch_ms if r.is_deleted else 0) for r in batch]
         with self._write() as cur:
             staged = self._record_batch_deletions(cur, batch)
+            bursts = {r.burst_id for r in batch}.union(_bursts_of(cur, [r.asset_id for r in batch]))
             before_masters = _rows_written(cur)
             _insert_rows(cur, *_UPSERT_MASTERS, masters)
             before_assets = _rows_written(cur)
             _insert_rows(cur, *_UPSERT_ASSETS, assets)
             master_changes, asset_changes = before_assets - before_masters, _rows_written(cur) - before_assets
             _upsert_details(cur, [(r.source_id, r.asset_id, r.details) for r in batch if r.details is not None])
+            folded = _fold_bursts(cur, bursts)  # by the flags just stored
             _store_contributors(cur, {r.asset_id: (r.zone_name, r.contributors)
                                       for r in batch if r.contributors is not None})
             if crawl_offset is not None:
                 _set_zone(cur, zone_name, "crawl_offset = MAX(crawl_offset, ?), last_sync_epoch_ms = ?",
                           crawl_offset, int(time.time() * 1000))
 
-        total_changed = max(asset_changes, master_changes)
+        total_changed = max(asset_changes, master_changes, folded)
         if total_changed == 0:
             return (0, 0)
         deleted_in_batch = sum(1 for r in batch if r.is_deleted) - staged
@@ -803,11 +860,12 @@ class SyncDatabase:
                 if len(ids) > TOMBSTONE_TXN_ROWS:
                     self.pace_bulk_write()
 
-    def settle_deletions(self) -> tuple[int, int]:
+    def settle_deletions(self, before: int = 0) -> tuple[int, int]:
         """The mass-delete guard: apply every recorded deletion, or hold them all for the user.
 
         Call it once a sync has read every zone to its end, so that it sees everything the sync
-        reported however it was split into pages. Returns ``(applied, newly held)``.
+        reported however it was split into pages. Returns ``(applied, newly held)``. ``before``: how many
+        the same sync has applied already, which count as part of the wave.
 
         Deletions recorded by a sync that was cut short wait here, also across a restart, and
         count with those of the sync that finishes the job. While some are held, new ones join
@@ -820,8 +878,9 @@ class SyncDatabase:
                 ).fetchone()
                 if new == 0:
                     return (0, 0)
-                too_many = new > MASS_DELETE_MIN and new * 100 > MASS_DELETE_PERCENT * self._conn.execute(
-                    "SELECT COUNT(*) FROM assets WHERE source_id = 'icloud' AND is_deleted = 0").fetchone()[0]
+                wave = new + before
+                too_many = wave > MASS_DELETE_MIN and wave * 100 > MASS_DELETE_PERCENT * (before + self._conn.execute(
+                    "SELECT COUNT(*) FROM assets WHERE source_id = 'icloud' AND is_deleted = 0").fetchone()[0])
             if held or too_many:
                 with self._write() as cur:
                     # One transaction, so no crash leaves half a wave held: 34 ms for 300k photos.
@@ -865,12 +924,13 @@ class SyncDatabase:
             self.pace_bulk_write()
 
     def _mark_deleted(self, cur: sqlite3.Cursor, source_id: str, asset_ids: list[str]) -> int:
-        """Turn live photos into deleted ones; the only place that does. Rows and files stay.
-        Returns how many were live."""
+        """Turn live photos into deleted ones; the only place that does. Rows and files stay. If one was
+        its burst's top photo, another frame takes its place. Returns how many were live."""
         # One at a time: for a list SQLite reads the whole is_deleted index.
         cur.executemany("UPDATE assets SET is_deleted = 1 WHERE source_id = ? AND asset_id = ? AND is_deleted = 0",
                         [(source_id, asset_id) for asset_id in asset_ids])
         changed = cur.rowcount
+        _fold_bursts(cur, _bursts_of(cur, asset_ids))
         ids = json.dumps(asset_ids)
         cur.execute("UPDATE masters SET is_deleted = 1 WHERE source_id = ? AND is_deleted = 0 AND master_id IN "
                     "(SELECT master_id FROM assets WHERE source_id = ? AND asset_id IN (SELECT value FROM json_each(?)))",
@@ -882,10 +942,11 @@ class SyncDatabase:
         return changed
 
     def set_assets_favorite(self, asset_ids: list[str], favorite: bool) -> None:
-        """Persist confirmed CloudKit writes without changing visibility or cached media."""
+        """Persist confirmed CloudKit writes. A frame of a burst has its own tile while it is a favorite."""
         with self._write() as cur:
             cur.executemany("UPDATE assets SET is_favorite = ? WHERE source_id = 'icloud' AND asset_id = ?",
                             [(int(favorite), asset_id) for asset_id in asset_ids])
+            _fold_bursts(cur, _bursts_of(cur, asset_ids))
 
     def mark_assets_deleted(self, asset_ids: list[str]) -> int:
         """The user deleted these photos in Chitra and iCloud confirmed it; never counts as reported.
@@ -990,10 +1051,10 @@ class SyncDatabase:
                                          " AND is_deleted = 0 AND members_pending = 1")}
 
     def any_photo_not_live(self, asset_ids: Iterable[str]) -> bool:
-        """Whether the catalog has any of these photos as deleted, hidden or reported deleted."""
+        """Whether the catalog has any of these photos as deleted, hidden in iCloud or reported deleted."""
         return self._row(
             "SELECT 1 FROM json_each(?) j CROSS JOIN assets a ON a.source_id = 'icloud' AND a.asset_id = j.value"
-            " WHERE a.is_deleted != 0 OR a.is_hidden != 0 OR EXISTS (SELECT 1 FROM pending_deletions p"
+            " WHERE a.is_deleted != 0 OR a.is_hidden = 1 OR EXISTS (SELECT 1 FROM pending_deletions p"
             " WHERE p.source_id = a.source_id AND p.asset_id = a.asset_id) LIMIT 1",
             json.dumps(list(asset_ids))) is not None
 
@@ -1006,7 +1067,7 @@ class SyncDatabase:
                     -- primary key); otherwise SQLite scans the library per album.
                     CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
                     WHERE aa.source_id = al.source_id AND aa.album_id = al.album_id
-                      AND a.is_deleted = 0 AND a.is_hidden = 0)
+                      AND a.is_deleted = 0 AND a.is_hidden != 1)
             FROM albums al
             WHERE al.source_id = ? AND al.is_deleted = 0 AND al.kind != 'folder'
             """, source_id))
@@ -1022,7 +1083,7 @@ class SyncDatabase:
             f"SELECT {_FILE_COLUMNS_SQL} FROM albums al"
             f" JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id {_MASTER_SQL}"
             " WHERE al.source_id IN ('icloud', 'icloud_shared') AND al.is_deleted = 0 AND al.kind != 'folder'"
-            " AND al.cover_asset_id != '' AND a.is_deleted = 0 AND a.is_hidden = 0")]
+            " AND al.cover_asset_id != '' AND a.is_deleted = 0 AND a.is_hidden != 1")]
 
     def sync_albums_metadata(self, source_id: str, albums: Iterable[AlbumRow], gone: Iterable[str] = ()) -> int:
         """Upsert listed albums/folders for ``source_id``; mark those in ``gone`` deleted and drop their
@@ -1156,13 +1217,14 @@ class SyncDatabase:
         fallback_rows: list[AlbumMemberRow] | None = None,
     ) -> str:
         # CROSS JOIN pins the order in both queries, as in get_album_counts.
+        # An album shows every frame of a burst that is in it, folded or not.
         visible_count = cur.execute(
             """
             SELECT COUNT(*)
             FROM album_assets aa
             CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
             WHERE aa.source_id = ? AND aa.album_id = ?
-              AND a.is_deleted = 0 AND a.is_hidden = 0
+              AND a.is_deleted = 0 AND a.is_hidden != 1
             """,
             (source_id, album_id),
         ).fetchone()[0]
@@ -1172,7 +1234,7 @@ class SyncDatabase:
             FROM album_assets aa
             CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
             WHERE aa.source_id = ? AND aa.album_id = ?
-              AND a.is_deleted = 0 AND a.is_hidden = 0
+              AND a.is_deleted = 0 AND a.is_hidden != 1
             ORDER BY aa.is_key_asset DESC, a.capture_epoch_ms DESC, aa.position DESC, aa.asset_id DESC
             LIMIT 1
             """,
@@ -1594,6 +1656,49 @@ class SyncDatabase:
                             [(r[0],) for r in gone])
         return len(gone)
 
+    # The frames of bursts that iCloud's photo list leaves out (029)
+    def owe_bursts(self, zone_name: str, *, from_start: bool = False) -> None:
+        """Have the zone's bursts read, from where the last reading ended or from the start."""
+        with self._write() as cur:
+            _set_zone(cur, zone_name, "bursts_backfilled = 0" + (", bursts_sync_token = NULL" if from_start else ""))
+
+    def bursts_done(self, zone_name: str) -> None:
+        with self._write() as cur:
+            _set_zone(cur, zone_name, "bursts_backfilled = 1")
+
+    def has_bursts(self, zone_name: str) -> bool:
+        """A deleted photo counts: the rest of its burst may be live."""
+        return self._row("SELECT 1 FROM assets a NOT INDEXED WHERE a.source_id = 'icloud' AND a.zone_name = ?"
+                         f" AND {_OF_A_BURST_SQL} LIMIT 1", zone_name) is not None
+
+    def list_assets_without_burst(self, zone_name: str, after_rowid: int, limit: int) -> list[tuple[Any, ...]]:
+        """``(rowid, asset_id, '')`` of the photos of bursts that were synced before burst_id was stored"""
+        return self._assets_after("a.burst_id", zone_name, after_rowid, limit,
+                                  which=f"a.is_deleted = 0 AND {_OF_A_BURST_SQL} AND a.burst_id = ''")
+
+    def store_bursts(self, zone_name: str, frames: dict[str, tuple[str, int]], sync_token: str | None = None) -> int:
+        """Store ``asset_id -> (burst_id, burst_flags)`` of those that are photos of this zone, and the zone's
+        position if given. Whether a photo is deleted stays as it is. Returns how many photos changed."""
+        rows = [(burst_id, flags, asset_id, zone_name) for asset_id, (burst_id, flags) in frames.items()]
+        with self._write() as cur:
+            bursts = {burst_id for burst_id, _ in frames.values()}.union(_bursts_of(cur, list(frames)))
+            cur.executemany("UPDATE assets SET burst_id = ?1 WHERE source_id = 'icloud' AND asset_id = ?3"
+                            " AND zone_name = ?4 AND burst_id != ?1", rows)
+            changed = max(0, cur.rowcount)  # -1 for no rows
+            cur.executemany("INSERT INTO asset_details (source_id, asset_id, burst_flags)"
+                            " SELECT source_id, asset_id, ?2 FROM assets WHERE source_id = 'icloud' AND asset_id = ?3"
+                            " AND zone_name = ?4 ON CONFLICT DO UPDATE SET burst_flags = excluded.burst_flags"
+                            " WHERE asset_details.burst_flags != excluded.burst_flags", rows)
+            changed = max(changed, _fold_bursts(cur, bursts))
+            if sync_token:
+                _set_zone(cur, zone_name, "bursts_sync_token = ?", sync_token)
+        return changed
+
+    def folded(self, asset_ids: Iterable[str]) -> set[str]:
+        """Those of these photos that are folded under their burst's top photo."""
+        return set(self._those(asset_ids, "SELECT 1 FROM assets WHERE source_id = 'icloud' AND is_hidden = 2"
+                                          " AND asset_id = ?"))
+
     def record_cache_entry(self, cache_key: str, tier: str, rel_path: str, size_bytes: int, *,
                            make_way: bool = False) -> None:
         """Record a cached file as used now. ``make_way``: as used long ago, before anything the
@@ -1771,14 +1876,14 @@ class SyncDatabase:
             self._forget_removals_locked(cur, back)
 
     def album_candidates(self, asset_ids: Iterable[str]) -> set[str]:
-        """Those of these photos that a user album may take: live, not hidden, not reported
+        """Those of these photos that a user album may take: live, not hidden in iCloud, not reported
         deleted (a deletion waits in pending_deletions first), in the Personal or the Shared
         Library. A Shared Library photo also needs a record in the Personal zone, which only iCloud
         can tell (``add_batch_to_album``, #684). Shared Albums' photos are in another source."""
         return set(self._those(
             asset_ids, "SELECT 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ?"
             " AND (zone_name = 'PrimarySync' OR substr(zone_name, 1, 10) = 'SharedSync')"
-            " AND is_deleted = 0 AND is_hidden = 0 AND NOT EXISTS (SELECT 1 FROM pending_deletions p"
+            " AND is_deleted = 0 AND is_hidden != 1 AND NOT EXISTS (SELECT 1 FROM pending_deletions p"
             " WHERE p.source_id = 'icloud' AND p.asset_id = assets.asset_id)"))
 
     def in_shared_library(self, asset_ids: Iterable[str]) -> set[str]:
@@ -1929,6 +2034,19 @@ class SyncDatabase:
         return {asset_id: row[0] for asset_id in asset_ids if (row := self._row(
             f"SELECT m.filename FROM assets a {_MASTER_SQL} WHERE a.source_id = 'icloud' AND a.asset_id = ?",
             asset_id)) and row[0]}
+
+    def live_in_zone(self, zone_name: str, asset_ids: Iterable[str]) -> dict[str, tuple[bool, bool]]:
+        """Those of these photos that the catalog has as live photos of this zone, with no deletion waiting: is
+        each a favorite, and hidden in iCloud?"""
+        sql = ("SELECT a.is_favorite != 0, a.is_hidden = 1 FROM assets a WHERE a.source_id = 'icloud' AND a.is_deleted = 0"
+               " AND a.zone_name = ? AND a.asset_id = ? AND NOT EXISTS (SELECT 1 FROM pending_deletions p"
+               "  WHERE p.source_id = a.source_id AND p.asset_id = a.asset_id)")
+        with self._lock:
+            return {asset_id: (bool(row[0]), bool(row[1])) for asset_id in asset_ids
+                    if (row := self._conn.execute(sql, (zone_name, asset_id)).fetchone())}
+
+    def of_a_burst(self, asset_ids: Iterable[str]) -> set[str]:
+        return set(self._those(asset_ids, "SELECT 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ? AND burst_id != ''"))
 
     def in_catalog(self, asset_ids: Iterable[str]) -> set[str]:
         """Those of these photos of the iCloud library that the catalog has, whatever their state."""

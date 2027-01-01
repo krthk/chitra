@@ -208,7 +208,7 @@ constexpr QLatin1String kMastersJoin(
 // Albums. Listing them lets the (source_id, asset_id) primary key find the row.
 constexpr QLatin1String kVisibleById(
     "a.source_id IN (SELECT source_id FROM sources WHERE kind IN ('icloud', 'icloud_shared')) "
-    "AND a.asset_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0");
+    "AND a.asset_id = ? AND a.is_deleted = 0 AND a.is_hidden != 1"); // also one folded under its burst's top photo
 
 // How many degrees of latitude that is: a hair more, so that rounding can't leave the edge of a circle out.
 double degreesOf(double km) {
@@ -2293,7 +2293,7 @@ CachedFile Catalog::find(const QString &id, const QVector<CacheTier> &tiers, QSt
 
 QSet<QString> Catalog::visible(const QStringList &keys, Library library, QString *error) {
     const ReadTransaction transaction(*m_db);
-    const QString sql = QStringLiteral("SELECT 1 FROM assets a WHERE a.source_id = ? AND a.asset_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0")
+    const QString sql = QStringLiteral("SELECT 1 FROM assets a WHERE a.source_id = ? AND a.asset_id = ? AND a.is_deleted = 0 AND a.is_hidden != 1")
         + librarySql(library, QLatin1String("a."));
     QSet<QString> out;
     for (const QString &key : keys) {

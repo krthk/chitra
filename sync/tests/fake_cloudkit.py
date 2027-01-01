@@ -38,6 +38,9 @@ live account: the delta reports a change of the share record like any other.
 
 The faces confirmed in a photo are bytes in its CPLAsset record (``set_faces``), which the filtered
 feed serves too; a photo is in it once something about it changed, as in the photo delta.
+
+Of a burst (``add_burst``) every list has only the top photo and the picked frames; changes/zone and
+``records/lookup`` have the others too (seen live, #29). The filtered feed serves them from ``burstId`` on.
 """
 
 from __future__ import annotations
@@ -193,16 +196,17 @@ class _FakeClient:
 
     def iter_changes(self, *, zone_req: Any) -> Iterator[CKZoneChangesZone]:
         """changes/zone, a record once, where it last changed. Unfiltered, the photos' delta.
-        Filtered (``desiredRecordTypes``), for the people or for the photos' faces."""
+        Filtered (``desiredRecordTypes``), for the people, for the photos' faces or for bursts."""
         zone = self._zone
         token = zone_req.syncToken
         if zone_req.desiredRecordTypes is None:
             yield from self._photo_changes(token)
             return
-        faces = "CPLAsset" in zone_req.desiredRecordTypes
+        kind = ("people" if "CPLAsset" not in zone_req.desiredRecordTypes
+                else "bursts" if "burstId" in zone_req.desiredKeys else "faces")
         while True:
-            (zone.faces_requests if faces else zone.people_requests).append(token)
-            zone.rpc("faces" if faces else "people", 0)
+            getattr(zone, f"{kind}_requests").append(token)
+            zone.rpc(kind, 0)
             pos = zone.token_pos(token)
             if pos is None:
                 raise _stale_token()
@@ -213,8 +217,8 @@ class _FakeClient:
                     if deleted:
                         records.append({"recordName": name, "deleted": True})
                     elif rtype in zone_req.desiredRecordTypes:
-                        records.append(zone.faces_record(name, zone_req.desiredKeys) if faces
-                                       else zone.person_record(name, zone_req.desiredKeys))
+                        records.append({"people": zone.person_record, "faces": zone.faces_record,
+                                        "bursts": zone.photo_record}[kind](name, zone_req.desiredKeys))
                 more = end < len(zone.changes)
             token = zone.token(end)
             yield CKZoneChangesZone.model_validate({
@@ -246,27 +250,27 @@ def _stale_token() -> PhotosApiError:
 
 
 class FakeAlbum:
-    """The ``lib.all`` smart album: newest first, hidden and deleted excluded."""
+    """The ``lib.all`` smart album: newest first, without the hidden, the deleted and a burst's other frames."""
 
     def __init__(self, zone: "FakeZone") -> None:
         self._zone = zone
         self._client = _FakeClient(zone)
 
     def __len__(self) -> int:
-        return len(self._zone.live)
+        return len(self._zone.listed())
 
     def _get_photos_at(self, offset: int, direction: Any, page_size: int) -> Iterator[FakeAsset]:
         del direction
         zone = self._zone
         zone.rpc("query", page_size, offset=offset)
         with zone.lock:
-            keys = list(zone.live[offset : offset + page_size])
+            keys = list(zone.listed()[offset : offset + page_size])
         for key in keys:
             yield FakeAsset(zone, key)
 
     @property
     def photos(self) -> Iterator[FakeAsset]:
-        for key in list(self._zone.live):
+        for key in list(self._zone.listed()):
             yield FakeAsset(self._zone, key)
 
     def _process_photo_list_response(self, records: list[Any]) -> Iterator[FakeAsset]:
@@ -300,7 +304,7 @@ class FakeDeletedAlbum:
         zone.rpc("deleted_query", page_size, offset=offset)
         with zone.lock:
             start = 0 if zone.deleted_index_ignores_rank else offset
-            keys = zone.trashed[start : start + page_size]
+            keys = zone.listed(zone.trashed)[start : start + page_size]
         for key in keys:
             asset = FakeAsset(zone, key)
             if key in zone.deleted_index_behind:
@@ -410,6 +414,7 @@ class FakeZone:
         self.people_requests: list[str | None] = []  # the token of each people request, before any fault
         self.faces: dict[str, bytes] = {}  # by record name: the CPLAsset record's faces
         self.faces_requests: list[str | None] = []  # as people_requests
+        self.bursts_requests: list[str | None] = []
         self.crop_urls = 0  # numbers the download URLs, of which each reply has new ones
         self.crop_urls_expired_up_to = 0
         self.crop_status: dict[str, int] = {}  # crop -> the HTTP error its file answers with
@@ -457,7 +462,7 @@ class FakeZone:
             return "com.apple.quicktime-movie"
         return "com.compuserve.gif" if self.is_gif(key) else "public.heic"
 
-    def subtype_fields(self, key: int) -> dict[str, int]:
+    def subtype_fields(self, key: int) -> dict[str, Any]:
         """CPLAsset subtype fields, encoded as the members of iCloud's smart albums are."""
         if self.is_gif(key):
             return {"assetSubtype": 0, "assetSubtypeV2": 0}
@@ -471,7 +476,7 @@ class FakeZone:
         if key % 19 == 2:
             return {"assetSubtype": 0, "assetSubtypeV2": 3}  # Screenshot
         if key % 23 == 4:
-            return {"assetSubtype": 0, "assetSubtypeV2": 0, "burstFlags": 16}  # Burst
+            return {"assetSubtype": 0, "assetSubtypeV2": 0, "burstFlags": 16, "burstId": f"burst-{key}"}  # Burst
         if key % 17 == 5:
             return {"assetSubtype": 0, "assetSubtypeV2": 0, "adjustmentRenderType": 26626}  # Portrait
         if key % 17 == 6:  # an edit without the Portrait bit
@@ -558,6 +563,19 @@ class FakeZone:
             for key in keys:
                 self._log_asset(key, with_master=True)
             return keys
+
+    def add_burst(self, burst_id: str, *flags: int) -> list[int]:
+        """A burst taken now, a frame for each of these burstFlags."""
+        with self.lock:
+            keys = self.add_new(len(flags))
+            self.asset_details |= {k: {"burstId": burst_id, "burstFlags": f} for k, f in zip(keys, flags)}
+            return keys
+
+    def listed(self, keys: Any = None) -> Any:
+        """Those of these keys (the live ones) that iCloud's lists have."""
+        keys = self.live if keys is None else keys
+        left_out = {k for k, d in self.asset_details.items() if d.get("burstId") and not d.get("burstFlags", 0) & 24}
+        return [k for k in keys if k not in left_out] if left_out else keys
 
     def add_new_without_fields(self, count: int) -> list[int]:
         """Photos taken now whose records the photos' delta sends without their fields."""
@@ -867,7 +885,7 @@ class FakeZone:
         return b"\xff\xd8\xff\xe0FAKEJPEG:" + name.encode() + b":" + file.encode()
 
     def visible_members(self, album_id: str) -> list[int]:
-        return sorted(self.albums[album_id]["members"] & set(self.live))
+        return sorted(self.albums[album_id]["members"] & set(self.listed()))
 
     def random_live_keys(self, rng: random.Random, count: int) -> list[int]:
         with self.lock:

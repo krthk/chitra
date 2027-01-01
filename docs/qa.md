@@ -423,6 +423,7 @@ each, holding one test class per domain. A new test goes in the class for what i
 |---|---|---|
 | `tests/chitra_tests_browsing.cpp` | `BrowsingTests` | selection, go to date, history, info panel, EXIF |
 | `tests/chitra_tests_info.cpp` | `InfoTests` | what Info says of a photo or a selection: people, text, albums, town |
+| `tests/chitra_tests_bursts.cpp` | `BurstTests` | bursts: which frames each view shows, the frames under a tile, the counts on tiles |
 | `tests/chitra_tests_catalog.cpp` | `CatalogTests` | catalog queries, row model, loader, albums, library filter |
 | `tests/chitra_tests_cli.cpp` | `CliTests` | command line, MCP, regions |
 | `tests/chitra_tests_export.cpp` | `ExportTests` | export, drag out, Open with, portals |

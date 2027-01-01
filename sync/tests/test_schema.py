@@ -455,6 +455,17 @@ class MigrateTests(unittest.TestCase):
                                            " contributors_backfill_rowid, members_read FROM sync_zones"),
                                  [("tok", 1, 0, 0, 0)])
 
+    def test_bursts_step_leaves_every_synced_zone_its_bursts_to_read_and_shows_every_photo(self) -> None:
+        for start in (V01, 28):
+            with self.subTest(start):
+                db = self.upgraded(start, SAMPLE_ROWS + """
+                    INSERT INTO sync_zones (source_id, zone_name, sync_token, initial_crawl_done)
+                        VALUES ('icloud', 'PrimarySync', 'tok', 1);
+                """, step=29)
+                self.assertEqual(query(db, "SELECT sync_token, initial_crawl_done, bursts_backfilled, bursts_sync_token"
+                                           " FROM sync_zones"), [("tok", 1, 0, None)])
+                self.assertEqual(query(db, "SELECT DISTINCT burst_id, is_hidden FROM assets"), [("", 0)])
+
     def test_revision_step_moves_with_each_row_of_what_the_app_shows(self) -> None:
         # Which tables those are is checked against the app's reads by everyTableTheAppShowsMovesTheRevision.
         for start in (V01, 25):

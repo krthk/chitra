@@ -2260,9 +2260,10 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                                 deleted=self._run_deleted, skipped=skipped, partial=partial)
                 recording.flush()
 
-    def _settle_deletions(self) -> None:
-        """Follow the deletions this sync reported, or hold them and tell the UI (F2.14)."""
-        applied, newly_held = self.db.settle_deletions()
+    def _settle_deletions(self, before: int = 0) -> int:
+        """Follow the deletions this sync reported, or hold them and tell the UI (F2.14). Returns how many it
+        followed; ``before``: how many it had already."""
+        applied, newly_held = self.db.settle_deletions(before)
         if applied:
             self._note_catalog_change(0, 0, applied)
         self._drop_rows_of_gone_photos()
@@ -2271,6 +2272,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         # Photos iCloud reports live again leave the held set on their own.
         if newly_held or self.db.held_deletions() != self._held_announced:
             self._announce_held_deletions(notify=newly_held > 0)
+        return applied
 
     def _announce_held_deletions(self, *, notify: bool) -> None:
         self._held_announced = count, revision = self.db.held_deletions()

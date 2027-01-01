@@ -107,6 +107,11 @@ public:
     // Library-wide count of each MediaKind bit, in bit order (kMediaKindCount entries).
     QVector<int> countMediaKinds(Library library = Library::Both) const;
     int countAssetsForFilter(const CatalogFilter &filter) const;
+    // Bursts (#29) with frames folded under their top photo: its compositeKey -> how many frames there are, itself too.
+    QHash<QString, int> loadBurstCounts() const;
+    // All the frames of this photo's burst, oldest first, also the folded ones; not the hidden and deleted ones.
+    // Empty when it isn't in a burst.
+    QVector<LightAsset> loadBurstFrames(const QString &sourceId, const QString &assetId) const;
     // Recently Deleted: compositeKey -> expunge_epoch_ms, for the rows that have one.
     QHash<QString, qint64> loadDeletedExpiry() const;
     // newestAddedMs: the latest added time among the counted photos, 0 when there are none.
