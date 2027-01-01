@@ -433,12 +433,18 @@ before the first sync there is a pass, the last of all and shown as the `details
 with only the fields it needs, and takes many minutes for a large library. A frame the catalog lacks is looked
 up in full, and only then is the position after its page stored (`sync_zones.bursts_sync_token`); one whose
 record can't be parsed is skipped. So an interrupted or throttled pass goes on from the page it was at. It gives
-way like the passes above. A photo the catalog has gets only its `burst_id` and `burst_flags`, whatever its
-state: one whose deletion waits for the user isn't brought back.
+way like the passes above. A live photo of the zone gets only its `burst_id` and `burst_flags`.
+
+If the position of the photos' delta expires, the crawl that replaces it doesn't see what became of the folded
+frames either. So the pass also looks up the frames of iCloud that the catalog has as deleted, as waiting for the
+user to confirm that, or in the other library, and finds the deleted ones that the catalog still shows. It stores those
+deletions only once every zone that owed its bursts is read to the end: the mass-delete guard must see them all at
+once, and a frame that left one library may turn up in the other. Until then the position stays before the first of
+them, so a pass cut short finds them again.
 
 - Before the pages, the photos of bursts synced before 029 are looked up for their `burst_id`, 50 to a request. Otherwise a
   frame would show as its burst's top photo until the reading got to the real one.
-- A zone with no photo of a burst asks for nothing, as the list has the top photo of each. That needs the media types, so
+- A zone that never had a photo of a burst asks for nothing, as the list has the top photo of each. That needs the media types, so
   the pass waits until theirs is done.
 - `bursts_backfilled` is 0 while there is something to read: migration 029 and every crawl leave it so, a new library's too.
   After a later crawl the pass goes on from its position, or from the start if iCloud refuses that.

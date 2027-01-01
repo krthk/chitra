@@ -4229,6 +4229,23 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QCOMPARE(chitra::AutoIndex::waitingFor(look(), "auto"), QString("app"));
     }
 
+    // Another frame of a burst has a tile once its top photo is deleted here (#29): no sync, photo or picture is new.
+    void autoIndexSeesWhichFramesOfABurstHaveATile() {
+        AutoIndexed lib;
+        QVERIFY(lib.init(false));
+        const QString db = QDir(lib.opts.dataDir).filePath("catalog.db");
+        const auto seen = [&] { return chitra::AutoIndex::look({lib.opts.dataDir, lib.opts.cacheDir, false}, lib.opts.powerSupplies).fingerprint; };
+        const auto row = [](const char *which) { return QByteArray("(SELECT ") + which + "(rowid) FROM assets WHERE source_id = 'icloud')"; };
+        QVERIFY(scalarInt(db, "SELECT COUNT(*) FROM assets WHERE source_id = 'icloud'") > 1);
+        QVERIFY(execSql(db, "UPDATE assets SET burst_id = 'b', is_hidden = 2 * (rowid = " + row("MAX") + ") WHERE rowid IN ("
+                                + row("MIN") + ", " + row("MAX") + ");"));
+        const auto before = seen();
+        QCOMPARE(seen(), before);
+        QVERIFY(execSql(db, "UPDATE assets SET is_deleted = 1 WHERE rowid = " + row("MIN") + ";"
+                            "UPDATE assets SET is_hidden = 0 WHERE rowid = " + row("MAX") + ";"));
+        QVERIFY(seen() != before);
+    }
+
     // The keys of edited photos come after the sync's token (#678), and can name pictures that are here already.
     void autoIndexSeesThatEditsWereRead() {
         AutoIndexed lib;

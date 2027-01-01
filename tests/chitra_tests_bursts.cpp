@@ -86,7 +86,7 @@ private slots:
                 ids << "failed";
             return ids;
         };
-        chitra::CatalogFilter all, favorites, recent, live, bursts, source, album, deleted, held, day, found;
+        chitra::CatalogFilter all, favorites, recent, live, bursts, source, album, deleted, held, day, added, found;
         favorites.favoritesOnly = true;
         recent.addedSinceMs = 1;
         live.mediaKinds = chitra::MediaLive;
@@ -99,6 +99,8 @@ private slots:
         held.heldDeletionsOnly = true;
         day = bursts; // a search for the bursts of a day: as any search, by their top photos
         day.firstDay = day.lastDay = 20260601;
+        added = bursts; // and so is one for those of late
+        added.addedSinceMs = 1;
         auto hits = std::make_shared<chitra::SearchHits>();
         for (const char *id : {"mine-1", "mine-2", "plain"})
             hits->keys.add("icloud", id);
@@ -117,6 +119,7 @@ private slots:
             {"deleted", deleted, {"gone-2", "gone-1"}},
             {"held", held, {"plain", "mine-3"}},
             {"bursts of a day", day, {"ours-1", "mine-2"}},
+            {"bursts added of late", added, tops.mid(1)},
             {"search", found, {"plain", "mine-2"}},
         };
         QCOMPARE(db.countAssets(), int(tops.size()));

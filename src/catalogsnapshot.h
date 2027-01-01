@@ -226,8 +226,11 @@ struct CatalogFilter {
     int lastDay = 0;
 
     bool isAlbum() const { return !albumId.isEmpty(); }
-    // The Bursts view. A search that narrows it isn't.
-    bool isBursts() const { return mediaKinds == MediaBurst && !favoritesOnly && !hits && firstDay == 0 && lastDay == 0; }
+    // The Bursts view, or a search for nothing but bursts, which shows the same. One narrowed by anything else isn't.
+    bool isBursts() const {
+        return mediaKinds == MediaBurst && !favoritesOnly && !hits && firstDay == 0 && lastDay == 0 && addedSinceMs == 0
+            && !editedOnly && !deletedOnly && !heldDeletionsOnly && !isAlbum();
+    }
     // Every frame of a burst has a tile of its own here, also those folded under its top photo elsewhere
     // (assets.is_hidden = 2): these views are about the frames, or are lists the user made or has to check.
     bool showsFolded() const { return isBursts() || isAlbum() || deletedOnly || heldDeletionsOnly; }

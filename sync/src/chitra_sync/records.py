@@ -530,6 +530,13 @@ def _burst_frames(records: Iterable[Any]) -> dict[str, tuple[str, int]]:
             and not any(_field_val(rec, name) for name in ("isDeleted", "isExpunged", "isSparsePrivateRecord"))}
 
 
+def _is_deleted_burst_frame(rec: Any) -> bool:
+    """Moved to Recently Deleted, or gone from there. Not a stand-in, as in _burst_frames()."""
+    return (getattr(rec, "recordType", None) == "CPLAsset" and not getattr(rec, "deleted", None) and bool(_burst_id(rec))
+            and bool(_field_val(rec, "isDeleted") or _field_val(rec, "isExpunged"))
+            and not _field_val(rec, "isSparsePrivateRecord"))
+
+
 FACE_CROP_FILE_KEY = "resFaceCropRes"
 # People (019). The fields _person_row() and _face_crop_row() read; the backfill asks for no
 # others, as MEDIA_KIND_KEYS.

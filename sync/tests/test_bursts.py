@@ -13,6 +13,7 @@ from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.services.photos.exceptions import PhotosAuthError, PhotosRateLimited
 from scale_harness import CatalogCase, LiveSyncCase, make_server
 
+from chitra_sync import db as db_mod
 from chitra_sync import reading as reading_mod
 from chitra_sync.db import AssetDetails, AssetRow, SyncDatabase
 from chitra_sync.records import _burst_frames
@@ -168,6 +169,14 @@ class BurstTests(LiveSyncCase):
                 self.assertEqual(self.sync()[0], asked[-1])
                 self.assert_folded()
 
+    def test_a_frame_left_out_of_an_answer_is_passed_over_and_told(self) -> None:
+        self.restart()
+        self.zone.lookup_missing.add(self.names[1])
+        with patch.object(self.srv, "_record_skip", wraps=self.srv._record_skip) as skip:
+            self.sync()
+        self.assertEqual([call.args for call in skip.call_args_list], [("CPLAsset", "not_found", self.names[1])])
+        self.assertEqual((self.state()[0], self.tiles()), (1, [FOLDED, MISSING, TILE, FOLDED]))
+
     def test_a_frame_that_cannot_be_parsed_does_not_hold_up_the_others(self) -> None:
         self.restart()
         later = self.zone.add_burst("C", NOT_PICKED, TOP, NOT_PICKED, NOT_PICKED)
@@ -221,18 +230,121 @@ class BurstTests(LiveSyncCase):
         self.assertEqual(self.sync()[0], position)
         self.assertEqual(self.tiles(), [FOLDED, TILE, FOLDED, FOLDED])
 
-    def test_a_photo_whose_deletion_waits_for_the_user_is_not_revived(self) -> None:
+    def test_what_waits_for_the_user_goes_by_what_icloud_says_now(self) -> None:
         self.sync()
-        self.make_pre_029()
-        self.sql("INSERT INTO pending_deletions (source_id, asset_id, held) VALUES ('icloud', ?, 1)", self.names[2])
-        self.sync()
-        self.assertEqual(self.sql("SELECT asset_id, held FROM pending_deletions"), [(self.names[2], 1)])
+        with patch.object(db_mod, "MASS_DELETE_MIN", 1), patch.object(db_mod, "MASS_DELETE_PERCENT", 1):
+            self.zone.soft_delete(list(range(20, 24)))
+            self.sync()
+            held = [(name, 1) for name in self.names]
+            self.assertEqual(self.sql("SELECT asset_id, held FROM pending_deletions ORDER BY asset_id"), held)
+            self.sql("UPDATE sync_zones SET bursts_backfilled = 0, bursts_sync_token = NULL")
+            self.sync()
+            self.assertEqual(self.sql("SELECT asset_id, held FROM pending_deletions ORDER BY asset_id"), held)
+            self.zone.restore(list(range(20, 24)))
+            self.expire_the_photos_token()
+            self.sync()
+            self.assertEqual(self.srv._held_announced[0], 0, "the app is told")
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM pending_deletions"), [(0,)])
         self.assert_folded()
-        # Nor is one that is deleted here, though iCloud's record doesn't say so.
-        self.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = ?", self.names[0])
+
+    def test_a_frame_that_the_catalog_has_in_the_other_library_comes_back_to_its_own(self) -> None:
+        self.sync()
+        self.sql("UPDATE assets SET zone_name = 'SharedSync-other' WHERE asset_id = ?", self.names[0])
         self.sql("UPDATE sync_zones SET bursts_backfilled = 0, bursts_sync_token = NULL")
         self.sync()
-        self.assertEqual(self.tiles()[0], MISSING)
+        self.assertEqual(self.sql("SELECT zone_name FROM assets WHERE asset_id = ?", self.names[0]), [(self.zone.name,)])
+        self.assert_folded()
+
+    def expire_the_photos_token(self) -> None:
+        """What happened since is in no delta: a crawl follows, which doesn't see the folded frames."""
+        self.sql("UPDATE sync_zones SET sync_token = 'expired' WHERE zone_name = ?", self.zone.name)
+
+    def test_a_burst_deleted_while_the_position_expired_leaves_no_tile(self) -> None:
+        keys = list(range(20, 24))
+        for how, delete, in_recently_deleted in (("moved to Recently Deleted", self.zone.soft_delete, 1),
+                                                 ("gone for good", self.zone.remove_permanently, 0)):
+            with self.subTest(how):
+                self.sync()
+                self.assert_folded()
+                delete(keys)
+                self.expire_the_photos_token()
+                self.sync()
+                self.assertEqual(self.tiles(), [MISSING] * 4)
+                self.assertEqual(self.sql("SELECT COUNT(*) FROM pending_deletions"), [(0,)])
+                self.assertEqual(self.sql("SELECT DISTINCT in_recently_deleted FROM assets WHERE asset_id = ?", self.names[0]),
+                                 [(in_recently_deleted,)])
+                if in_recently_deleted:
+                    self.zone.restore(keys)
+
+    def test_the_guard_holds_a_burst_deleted_while_the_position_expired(self) -> None:
+        self.sync()
+        self.zone.soft_delete(list(range(20, 24)))
+        self.expire_the_photos_token()
+        with patch.object(db_mod, "MASS_DELETE_MIN", 1), patch.object(db_mod, "MASS_DELETE_PERCENT", 1):
+            self.sync()
+        self.assertNotIn(MISSING, self.tiles()[:2])
+        self.assertLessEqual({(self.names[0], 1), (self.names[1], 1), (self.names[3], 1)},
+                             set(self.sql("SELECT asset_id, held FROM pending_deletions")))
+
+    def test_a_pass_cut_short_records_no_deletion_until_it_has_read_them_all(self) -> None:
+        """Or the guard would see a few at a time, and hold none."""
+        self.sync()
+        self.zone.changes_page = 1
+        self.zone.remove_permanently([20, 21, 23])  # folded, so the crawl can't miss them
+        self.restart()  # its crawl stores the position after that, not the one this server began with
+        self.expire_the_photos_token()
+        with patch.object(db_mod, "MASS_DELETE_MIN", 2), patch.object(db_mod, "MASS_DELETE_PERCENT", 1):
+            for _ in range(2):
+                self.sync(self.at("bursts", 2, lambda: self.srv.handle_command({"cmd": "sync_stop"})))
+                self.assertEqual((self.state()[0], self.tiles()), (0, [FOLDED, FOLDED, TILE, FOLDED]))
+                self.assertEqual(self.sql("SELECT COUNT(*) FROM pending_deletions"), [(0,)])
+                self.restart()
+            self.sync()
+        self.assertEqual(self.sql("SELECT asset_id, held FROM pending_deletions ORDER BY asset_id"),
+                         [(self.names[n], 1) for n in (0, 1, 3)])
+        self.assert_folded()
+
+    def test_a_frame_restored_while_the_pass_runs_is_not_deleted(self) -> None:
+        self.sync()
+        self.zone.changes_page = 1
+        self.zone.soft_delete([20, 21, 23])
+        self.restart()
+        self.expire_the_photos_token()
+        with patch.object(self.srv, "_sync_recently_deleted"):  # or it would find them first
+            self.sync(self.at("bursts", 3, lambda: self.zone.restore([20, 21, 23])))
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM pending_deletions"), [(0,)])
+        self.assert_folded()
+
+    def test_a_burst_restored_while_the_position_expired_is_back(self) -> None:
+        keys = list(range(20, 24))
+        self.sync()
+        self.zone.soft_delete(keys)
+        self.sync()
+        self.assertEqual(self.tiles(), [MISSING] * 4)
+        self.zone.restore(keys)
+        self.expire_the_photos_token()
+        self.sync()
+        self.assert_folded()
+
+    def test_a_zone_whose_only_burst_lost_its_top_photo_still_reads_the_rest(self) -> None:
+        self.zone.asset_details = {k: d for k, d in self.zone.asset_details.items() if k in range(20, 24)}
+        self.zone._drop_live({4})  # a burst of the fixture
+        self.sync(self.at("bursts", 1, lambda: self.srv.handle_command({"cmd": "sync_stop"})))
+        self.zone.soft_delete([self.top])
+        self.restart()
+        self.sync()
+        self.assertEqual(self.tiles(), [TILE, FOLDED, MISSING, FOLDED])
+
+    def test_it_tells_how_far_it_is(self) -> None:
+        self.sync()
+        self.sql("UPDATE sync_zones SET bursts_backfilled = 0, bursts_sync_token = NULL")
+        self.sink.activity.clear()
+        with patch.object(self.srv, "_step_background", wraps=self.srv._step_background) as step:  # what it tells is throttled
+            self.sync()
+        live = self.sql("SELECT COUNT(*) FROM assets WHERE source_id = 'icloud' AND is_deleted = 0")[0][0]
+        self.assertEqual([(e["phase"], e["done"], e["total"]) for name, e in self.sink.activity if name == "background_progress"][0],
+                         ("details", 0, live))
+        self.assertEqual(sum(call.args[0] for call in step.call_args_list), 4)  # the fake's changes/zone has only the burst
 
     def test_a_delta_brings_a_burst_as_one_tile_and_only_its_thumbnail_is_queued(self) -> None:
         self.sync()
@@ -315,6 +427,31 @@ class TwoLibrariesTests(CatalogCase):
         self.assertEqual(self.sql(tiles), [("A0000002",), ("SA0000002",)])
         srv.db.mark_assets_deleted(["A0000002"])
         self.assertEqual(self.sql(tiles), [("A0000001",), ("SA0000002",)])
+
+    def test_a_burst_that_moved_to_the_other_library_is_not_deleted(self) -> None:
+        """The library that it left reports it gone, and is read first."""
+        zones = [FakeZone(count=1), FakeZone(SHARED, count=1, prefix="S")]
+        for zone in zones:
+            zone.add_burst("B", NOT_PICKED, TOP, NOT_PICKED)
+        srv, _, _ = make_server(self.tmp, zones)
+        self.addCleanup(srv.shutdown)
+        srv._run_sync("incremental")
+        names = [f"SA000000{n}" for n in (1, 2, 3)]
+        # The crawl saw the top photo move, but not the folded frames.
+        self.sql("UPDATE assets SET zone_name = 'PrimarySync' WHERE asset_id IN (?, ?)", names[0], names[2])
+        self.sql("UPDATE sync_zones SET bursts_backfilled = 0, bursts_sync_token = NULL")
+        zones[0].feed_leaves_out.update(names)  # the photos' delta of before doesn't say so
+        zones[0].changes.extend((name, None, True) for name in names)
+        zones[1].record_errors[names[0]] = "THROTTLED"
+        frames = "SELECT zone_name, is_deleted, is_hidden FROM assets WHERE asset_id LIKE 'SA%' AND burst_id = 'B' ORDER BY asset_id"
+        srv._run_sync("incremental")
+        self.assertEqual(self.sql(frames), [("PrimarySync", 0, 2), (SHARED, 0, 0), ("PrimarySync", 0, 2)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM pending_deletions"), [(0,)])
+        zones[1].record_errors.clear()
+        srv._run_sync("incremental")
+        self.assertEqual(self.sql(frames), [(SHARED, 0, 2), (SHARED, 0, 0), (SHARED, 0, 2)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM pending_deletions"), [(0,)])
+        self.assertEqual(self.sql("SELECT bursts_backfilled FROM sync_zones WHERE zone_name IN ('PrimarySync', ?)", SHARED), [(1,), (1,)])
 
 
 class FoldingTests(CatalogCase):

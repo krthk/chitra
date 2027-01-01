@@ -398,7 +398,7 @@ _GONE_FOR_GOOD = ("a.is_deleted = 1 AND a.in_recently_deleted = 0 AND EXISTS (SE
 _EDITED_SQL = "has_adjustments = 1 AND (is_deleted = 0 OR in_recently_deleted = 1)"
 
 # Of an assets row ``a``: live, and iCloud says it is of a burst (MEDIA_BURST in records.py).
-_OF_A_BURST_SQL = "a.is_deleted = 0 AND a.media_kinds & 64 != 0"
+_OF_A_BURST_SQL = "a.media_kinds & 64 != 0"
 
 
 def _upsert_sql(table: str, row: type, extra: str = "") -> str:
@@ -1665,13 +1665,14 @@ class SyncDatabase:
             _set_zone(cur, zone_name, "bursts_backfilled = 1")
 
     def has_bursts(self, zone_name: str) -> bool:
+        """A deleted photo counts: the rest of its burst may be live."""
         return self._row("SELECT 1 FROM assets a NOT INDEXED WHERE a.source_id = 'icloud' AND a.zone_name = ?"
                          f" AND {_OF_A_BURST_SQL} LIMIT 1", zone_name) is not None
 
     def list_assets_without_burst(self, zone_name: str, after_rowid: int, limit: int) -> list[tuple[Any, ...]]:
         """``(rowid, asset_id, '')`` of the photos of bursts that were synced before burst_id was stored"""
         return self._assets_after("a.burst_id", zone_name, after_rowid, limit,
-                                  which=f"{_OF_A_BURST_SQL} AND a.burst_id = ''")
+                                  which=f"a.is_deleted = 0 AND {_OF_A_BURST_SQL} AND a.burst_id = ''")
 
     def store_bursts(self, zone_name: str, frames: dict[str, tuple[str, int]], sync_token: str | None = None) -> int:
         """Store ``asset_id -> (burst_id, burst_flags)`` of those that are photos of this zone, and the zone's
@@ -2031,6 +2032,15 @@ class SyncDatabase:
         return {asset_id: row[0] for asset_id in asset_ids if (row := self._row(
             f"SELECT m.filename FROM assets a {_MASTER_SQL} WHERE a.source_id = 'icloud' AND a.asset_id = ?",
             asset_id)) and row[0]}
+
+    def live_in_zone(self, zone_name: str, asset_ids: Iterable[str]) -> set[str]:
+        """Those of these photos that the catalog has as live photos of this zone, with no deletion waiting."""
+        return set(self._those(asset_ids, "SELECT 1 FROM assets a WHERE a.source_id = 'icloud' AND a.is_deleted = 0 AND a.zone_name = ?"
+                               " AND a.asset_id = ? AND NOT EXISTS (SELECT 1 FROM pending_deletions p"
+                               "  WHERE p.source_id = a.source_id AND p.asset_id = a.asset_id)", zone_name))
+
+    def of_a_burst(self, asset_ids: Iterable[str]) -> set[str]:
+        return set(self._those(asset_ids, "SELECT 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ? AND burst_id != ''"))
 
     def in_catalog(self, asset_ids: Iterable[str]) -> set[str]:
         """Those of these photos of the iCloud library that the catalog has, whatever their state."""
