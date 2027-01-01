@@ -315,6 +315,32 @@ class BurstTests(LiveSyncCase):
         self.assertEqual(self.sql("SELECT COUNT(*) FROM pending_deletions"), [(0,)])
         self.assert_folded()
 
+    def test_the_guard_counts_frames_with_what_the_same_sync_deleted_before(self) -> None:
+        """Recently Deleted finds some of a wave before the photos' deletions are decided on, this pass the rest."""
+        self.sync()
+        self.restart()
+        self.zone.soft_delete([1, 2])
+        self.zone.remove_permanently([20, 21])
+        self.expire_the_photos_token()
+        with patch.object(db_mod, "MASS_DELETE_MIN", 3), patch.object(db_mod, "MASS_DELETE_PERCENT", 1):
+            self.sync()
+        self.assertEqual(self.tiles([self.zone.asset_name(k) for k in (1, 2)]), [MISSING, MISSING])
+        self.assertEqual(self.sql("SELECT asset_id, held FROM pending_deletions ORDER BY asset_id"),
+                         [(name, 1) for name in self.names[:2]])
+
+    def test_a_frame_hidden_or_favorited_while_the_position_expired_is_told(self) -> None:
+        self.sync()
+        for hidden, favorite, tiles in ((True, True, [HIDDEN, TILE, TILE, FOLDED]), (False, False, [FOLDED, FOLDED, TILE, FOLDED])):
+            with self.subTest(hidden=hidden, favorite=favorite):
+                self.zone.overrides.setdefault(20, {})["hidden"] = hidden
+                self.zone._log_asset(20, with_master=False)
+                self.zone.set_favorite([21], favorite)
+                self.restart()
+                self.expire_the_photos_token()
+                self.sync()
+                self.assertEqual(self.tiles(), tiles)
+                self.assertEqual(self.sql("SELECT is_favorite FROM assets WHERE asset_id = ?", self.names[1]), [(int(favorite),)])
+
     def test_a_burst_restored_while_the_position_expired_is_back(self) -> None:
         keys = list(range(20, 24))
         self.sync()

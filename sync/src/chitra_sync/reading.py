@@ -72,6 +72,7 @@ from .records import (
     _extract_master_ref_name,
     _extract_record_download_url,
     _face_crop_row,
+    _favorite_and_hidden,
     _field_val,
     _has_row_fields,
     _is_deleted_burst_frame,
@@ -965,8 +966,7 @@ class CloudKitReading:
 
             # Deletions wait until here: only the whole run shows how many there are (F2.14).
             # Before the albums, whose counts and covers leave deleted photos out.
-            if every_zone_read:
-                self._settle_deletions()
+            deleted = self._settle_deletions() if every_zone_read else 0
 
             # What follows is not waited for, and its failures don't fail the sync: the next one reads that again.
             if not self._sync_stopping():
@@ -1084,7 +1084,7 @@ class CloudKitReading:
                         self._zone_step(phase, zone[0], backfill, *zone)
                     if phase == "bursts" and every_zone_read and not self._sync_stopping():
                         self._record_burst_deletions(burst_deletions, [zone[0] for zone in owed])
-                        self._settle_deletions()  # also if the pass only found held ones live again
+                        self._settle_deletions(deleted)  # also if the pass only found held ones live again
                     self._flush_catalog_batch()  # the details pass sends none and can take hours
         finally:
             with self._favorite_lock:
@@ -3030,9 +3030,10 @@ class CloudKitReading:
             binned = {rec.recordName for rec in page.records if _is_deleted_burst_frame(rec)}
             removed = {rec.recordName for rec in page.records if getattr(rec, "deleted", None)}
             live = self.db.live_in_zone(zone_name, [*frames, *binned, *removed])
-            # What the catalog has wrong: a frame it lacks, has as deleted (or about to be, once the user says so)
-            # or has in the other library, and a deleted one that it shows.
-            wrong = (frames.keys() - live) | (binned & live)
+            # What the catalog has wrong: a frame it lacks, has as deleted (or about to be, once the user says so),
+            # in the other library or not as hidden or favorite as it is, and a deleted one that it shows.
+            wrong = (binned & live.keys()) | {rec.recordName for rec in page.records if rec.recordName in frames
+                                              and live.get(rec.recordName) != _favorite_and_hidden(rec)}
             try:
                 found = look_up([(rec.recordName, _extract_master_ref_name(rec)) for rec in page.records
                                  if rec.recordName in wrong])
@@ -3055,7 +3056,7 @@ class CloudKitReading:
             # A later page has the last word, if one was restored meanwhile.
             gone_rows = [row for row in gone_rows if row.asset_id not in frames] + [row for row in rows if row.is_deleted]
             gone -= frames.keys()
-            gone |= self.db.of_a_burst(removed & live)
+            gone |= self.db.of_a_burst(removed & live.keys())
             rows = [row for row in rows if not row.is_deleted]
             inserted, deleted = self._upsert_asset_batch(rows) if rows else (0, 0)
             changed = self.db.store_bursts(zone_name, frames, None if gone_rows or gone else page.syncToken)

@@ -103,7 +103,7 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
         && forEach(catalog, "SELECT tier, COUNT(*), MAX(rowid) FROM cache_entries WHERE tier IN ('thumb', 'preview') "
                             "GROUP BY tier;", [&](const SqlStatement &row) { images = true; note(row); });
     // The frames of bursts with a tile: another one gets it when the top photo is deleted here, or a favorite (#29).
-    forEach(catalog, "SELECT COUNT(*), TOTAL(rowid) FROM assets INDEXED BY idx_assets_burst "
+    forEach(catalog, "SELECT rowid FROM assets INDEXED BY idx_assets_burst "
                      "WHERE source_id = 'icloud' AND burst_id <> '' AND is_deleted = 0 AND is_hidden = 0;", note);
     // Whose reference pictures the worker looks at (its reference_crops), and which: they come after the photos of a sync.
     forEach(catalog, "SELECT person_id, merge_target, detection_type, full_name <> '' OR display_name <> '' FROM people "

@@ -512,8 +512,8 @@ def _asset_details(asset_rec: Any, master_rec: Any) -> AssetDetails:
     )
 
 
-# Bursts (029). The fields that reading them needs: for _burst_frames(), and the master's name.
-BURST_KEYS = ["burstId", "burstFlags", "isDeleted", "isExpunged", "isSparsePrivateRecord", "masterRef"]
+# Bursts (029). The fields that reading them needs: for the functions below, and the master's name.
+BURST_KEYS = ["burstId", "burstFlags", "isDeleted", "isExpunged", "isSparsePrivateRecord", "isFavorite", "isHidden", "masterRef"]
 
 
 def _burst_id(asset_rec: Any) -> str:
@@ -528,6 +528,10 @@ def _burst_frames(records: Iterable[Any]) -> dict[str, tuple[str, int]]:
             if getattr(rec, "recordType", None) == "CPLAsset" and not getattr(rec, "deleted", None)
             and (burst_id := _burst_id(rec))
             and not any(_field_val(rec, name) for name in ("isDeleted", "isExpunged", "isSparsePrivateRecord"))}
+
+
+def _favorite_and_hidden(rec: Any) -> tuple[bool, bool]:
+    return bool(_field_val(rec, "isFavorite", False)), bool(_field_val(rec, "isHidden", False))
 
 
 def _is_deleted_burst_frame(rec: Any) -> bool:
@@ -753,8 +757,7 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
     height = int(dims[1] or 0) if len(dims) >= 2 else 0
 
     item_type = _normalize_item_type(getattr(asset, "item_type", "image"))
-    is_fav = bool(_field_val(asset_rec, "isFavorite", False))
-    is_hidden = bool(_field_val(asset_rec, "isHidden", False))
+    is_fav, is_hidden = _favorite_and_hidden(asset_rec)
     is_deleted = bool(_field_val(asset_rec, "isDeleted", False))
     # Recently Deleted holds records that are deleted and not yet expunged (#24).
     in_recently_deleted = is_deleted and not _field_val(asset_rec, "isExpunged", False)

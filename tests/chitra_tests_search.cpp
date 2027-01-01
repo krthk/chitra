@@ -4235,14 +4235,17 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QVERIFY(lib.init(false));
         const QString db = QDir(lib.opts.dataDir).filePath("catalog.db");
         const auto seen = [&] { return chitra::AutoIndex::look({lib.opts.dataDir, lib.opts.cacheDir, false}, lib.opts.powerSupplies).fingerprint; };
-        const auto row = [](const char *which) { return QByteArray("(SELECT ") + which + "(rowid) FROM assets WHERE source_id = 'icloud')"; };
-        QVERIFY(scalarInt(db, "SELECT COUNT(*) FROM assets WHERE source_id = 'icloud'") > 1);
-        QVERIFY(execSql(db, "UPDATE assets SET burst_id = 'b', is_hidden = 2 * (rowid = " + row("MAX") + ") WHERE rowid IN ("
-                                + row("MIN") + ", " + row("MAX") + ");"));
+        const int first = scalarInt(db, "SELECT MIN(rowid) FROM assets WHERE source_id = 'icloud'");
+        const auto rows = [&](int a, int b) { return QStringLiteral("(%1, %2)").arg(first + a).arg(first + b); };
+        // Two bursts of two: as many frames have a tile after it, and their rowids add up to the same.
+        QVERIFY(execSql(db, QStringLiteral("UPDATE assets SET burst_id = CASE WHEN rowid IN %1 THEN 'a' ELSE 'b' END, "
+                                           "is_hidden = CASE WHEN rowid IN %2 THEN 0 ELSE 2 END WHERE rowid BETWEEN %3 AND %4;")
+                                .arg(rows(0, 1), rows(0, 3)).arg(first).arg(first + 3).toUtf8()));
+        QCOMPARE(scalarInt(db, "SELECT COUNT(*) FROM assets WHERE burst_id != '' AND source_id = 'icloud'"), 4);
         const auto before = seen();
         QCOMPARE(seen(), before);
-        QVERIFY(execSql(db, "UPDATE assets SET is_deleted = 1 WHERE rowid = " + row("MIN") + ";"
-                            "UPDATE assets SET is_hidden = 0 WHERE rowid = " + row("MAX") + ";"));
+        QVERIFY(execSql(db, QStringLiteral("UPDATE assets SET is_deleted = 1 WHERE rowid IN %1; UPDATE assets SET is_hidden = 0 WHERE rowid IN %2;")
+                                .arg(rows(0, 3), rows(1, 2)).toUtf8()));
         QVERIFY(seen() != before);
     }
 

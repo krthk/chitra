@@ -860,11 +860,12 @@ class SyncDatabase:
                 if len(ids) > TOMBSTONE_TXN_ROWS:
                     self.pace_bulk_write()
 
-    def settle_deletions(self) -> tuple[int, int]:
+    def settle_deletions(self, before: int = 0) -> tuple[int, int]:
         """The mass-delete guard: apply every recorded deletion, or hold them all for the user.
 
         Call it once a sync has read every zone to its end, so that it sees everything the sync
-        reported however it was split into pages. Returns ``(applied, newly held)``.
+        reported however it was split into pages. Returns ``(applied, newly held)``. ``before``: how many
+        the same sync has applied already, which count as part of the wave.
 
         Deletions recorded by a sync that was cut short wait here, also across a restart, and
         count with those of the sync that finishes the job. While some are held, new ones join
@@ -877,8 +878,9 @@ class SyncDatabase:
                 ).fetchone()
                 if new == 0:
                     return (0, 0)
-                too_many = new > MASS_DELETE_MIN and new * 100 > MASS_DELETE_PERCENT * self._conn.execute(
-                    "SELECT COUNT(*) FROM assets WHERE source_id = 'icloud' AND is_deleted = 0").fetchone()[0]
+                wave = new + before
+                too_many = wave > MASS_DELETE_MIN and wave * 100 > MASS_DELETE_PERCENT * (before + self._conn.execute(
+                    "SELECT COUNT(*) FROM assets WHERE source_id = 'icloud' AND is_deleted = 0").fetchone()[0])
             if held or too_many:
                 with self._write() as cur:
                     # One transaction, so no crash leaves half a wave held: 34 ms for 300k photos.
@@ -2033,11 +2035,15 @@ class SyncDatabase:
             f"SELECT m.filename FROM assets a {_MASTER_SQL} WHERE a.source_id = 'icloud' AND a.asset_id = ?",
             asset_id)) and row[0]}
 
-    def live_in_zone(self, zone_name: str, asset_ids: Iterable[str]) -> set[str]:
-        """Those of these photos that the catalog has as live photos of this zone, with no deletion waiting."""
-        return set(self._those(asset_ids, "SELECT 1 FROM assets a WHERE a.source_id = 'icloud' AND a.is_deleted = 0 AND a.zone_name = ?"
-                               " AND a.asset_id = ? AND NOT EXISTS (SELECT 1 FROM pending_deletions p"
-                               "  WHERE p.source_id = a.source_id AND p.asset_id = a.asset_id)", zone_name))
+    def live_in_zone(self, zone_name: str, asset_ids: Iterable[str]) -> dict[str, tuple[bool, bool]]:
+        """Those of these photos that the catalog has as live photos of this zone, with no deletion waiting: is
+        each a favorite, and hidden in iCloud?"""
+        sql = ("SELECT a.is_favorite != 0, a.is_hidden = 1 FROM assets a WHERE a.source_id = 'icloud' AND a.is_deleted = 0"
+               " AND a.zone_name = ? AND a.asset_id = ? AND NOT EXISTS (SELECT 1 FROM pending_deletions p"
+               "  WHERE p.source_id = a.source_id AND p.asset_id = a.asset_id)")
+        with self._lock:
+            return {asset_id: (bool(row[0]), bool(row[1])) for asset_id in asset_ids
+                    if (row := self._conn.execute(sql, (zone_name, asset_id)).fetchone())}
 
     def of_a_burst(self, asset_ids: Iterable[str]) -> set[str]:
         return set(self._those(asset_ids, "SELECT 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ? AND burst_id != ''"))
