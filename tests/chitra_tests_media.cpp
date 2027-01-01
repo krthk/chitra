@@ -47,6 +47,34 @@ static QByteArray withLabels(QByteArray file, const QByteArray &labels) {
     return file + labels;
 }
 
+// Keeps an image provider's pool at work, on its one thread, until letGoSoon(): long enough after it
+// that whoever doesn't wait for the pool is seen not to.
+class HeldPool {
+public:
+    explicit HeldPool(QThreadPool *pool) : m_pool(pool) {
+        pool->setMaxThreadCount(1);
+        pool->start([this] { m_gate.acquire(); });
+    }
+    ~HeldPool() {
+        m_gate.release();
+        if (m_opener)
+            m_opener->wait();
+        m_pool->waitForDone();
+    }
+    void letGoSoon() {
+        m_opener.reset(QThread::create([this] {
+            QThread::msleep(200);
+            m_gate.release();
+        }));
+        m_opener->start();
+    }
+
+private:
+    QThreadPool *m_pool;
+    QSemaphore m_gate;
+    std::unique_ptr<QThread> m_opener;
+};
+
 class MediaTests : public ChitraTestBase {
     Q_OBJECT
 
@@ -1656,22 +1684,24 @@ serve(auth_resume=lambda msg: threading.Thread(target=send, daemon=True).start()
         chitra::Backend backend(opts, new FakeFilePicker);
         QTRY_COMPARE(backend.totalCount(), 20);
         std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
-        provider->decodePool()->setMaxThreadCount(1);
-        provider->decodePool()->start([] { QThread::msleep(300); }); // a photo that takes long
+        HeldPool held(provider->decodePool());
         const auto ask = [&] {
             return std::unique_ptr<QQuickImageResponse>(
-                provider->requestImageResponse(QStringLiteral("thumb/icloud%7C2023-1"), QSize(64, 64)));
+                provider->requestImageResponse(QStringLiteral("thumb/icloud%7Ca2023-1"), QSize(64, 64)));
         };
         const auto left = ask(); // as the reader leaves it: neither cancelled nor deleted
-        QCOMPARE(provider->decodePool()->activeThreadCount(), 1);
+        QSignalSpy leftDone(left.get(), &QQuickImageResponse::finished);
+        held.letGoSoon();
         backend.detachImageProvider();
         QCOMPARE(provider->decodePool()->activeThreadCount(), 0);
-        // One asked for after that ends at once, without a decode.
+        // One asked for after that ends empty, and the one before it was never decoded.
         const auto late = ask();
-        QCOMPARE(provider->decodePool()->activeThreadCount(), 0);
-        QSignalSpy done(late.get(), &QQuickImageResponse::finished);
-        QTRY_COMPARE(done.count(), 1);
-        QCOMPARE(late->errorString(), QString());
+        QSignalSpy lateDone(late.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(lateDone.count(), 1);
+        std::unique_ptr<QQuickTextureFactory> empty(late->textureFactory());
+        QVERIFY(empty);
+        QCOMPARE(empty->image().size(), QSize(1, 1));
+        QCOMPARE(leftDone.count(), 0);
     }
 
     // #522: images are looked up through kept statements on a connection of their own. Several
@@ -4279,19 +4309,23 @@ serve(log='sidecar_cmds.jsonl', fetch_assets=fetch)
         options.autoStartICloud = false;
         chitra::Backend backend(options);
         std::unique_ptr<chitra::MapTileProvider> provider(backend.createMapTileProvider());
-        std::vector<std::unique_ptr<QQuickImageResponse>> left; // as the reader leaves them: neither cancelled nor deleted
-        for (int x = 0; x < 16; ++x) {
-            for (int y = 2; y < 12; ++y)
-                left.emplace_back(provider->requestImageResponse(QStringLiteral("dark/4/%1/%2").arg(x).arg(y), QSize(1024, 1024)));
-        }
-        QVERIFY(provider->renderPool()->activeThreadCount() > 0);
+        HeldPool held(provider->renderPool());
+        const auto ask = [&](const char *id) {
+            return std::unique_ptr<QQuickImageResponse>(provider->requestImageResponse(QString::fromLatin1(id), QSize(256, 256)));
+        };
+        const auto left = ask("dark/4/8/5"); // as the reader leaves it: neither cancelled nor deleted
+        QSignalSpy leftDone(left.get(), &QQuickImageResponse::finished);
+        held.letGoSoon();
         backend.detachMapTileProvider();
         QCOMPARE(provider->renderPool()->activeThreadCount(), 0);
-        // One asked for after that ends empty.
-        left.emplace_back(provider->requestImageResponse(QStringLiteral("dark/4/8/5"), QSize(1024, 1024)));
-        QSignalSpy done(left.back().get(), &QQuickImageResponse::finished);
-        QTRY_COMPARE(done.count(), 1);
-        QCOMPARE(provider->renderPool()->activeThreadCount(), 0);
+        // One asked for after that ends empty, and the one before it was never drawn.
+        const auto late = ask("dark/4/9/5");
+        QSignalSpy lateDone(late.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(lateDone.count(), 1);
+        std::unique_ptr<QQuickTextureFactory> empty(late->textureFactory());
+        QVERIFY(empty);
+        QCOMPARE(empty->image().size(), QSize(1, 1));
+        QCOMPARE(leftDone.count(), 0);
     }
 
     // A tile whose image went away before a thread was free is not drawn. One asked for again
