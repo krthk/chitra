@@ -3283,11 +3283,16 @@ serve(auth_resume=resume)
         // Each way in asks about that album, with another view open, and sends nothing by itself.
         const QString photo = sourcePath("fixtures/cc0/001-matterhorn-sunset.jpg");
         QVERIFY(QDir(ui.dir.path()).mkdir("folder"));
-        QVERIFY(QFile::copy(photo, ui.dir.filePath("folder/one.jpg")));
+        // A file of its own for each, so that one way in can't pass for another.
+        const QString inFolder = ui.dir.filePath("folder/one.jpg");
+        const QString copied = sourcePath("fixtures/cc0/003-kyoto-blossoms-live.jpg");
+        QVERIFY(QFile::copy(sourcePath("fixtures/cc0/002-copenhagen-nyhavn.jpg"), inFolder));
+        QVERIFY(QFile::exists(copied));
         ui.picker.nextFiles = {photo};
-        ui.picker.enqueueDirectory(ui.dir.filePath("folder"));
+        for (int i = 0; i < 2; ++i) // cancelled, then posted
+            ui.picker.enqueueDirectory(ui.dir.filePath("folder"));
         auto *mime = new QMimeData;
-        mime->setUrls({QUrl::fromLocalFile(photo)});
+        mime->setUrls({QUrl::fromLocalFile(copied)});
         QGuiApplication::clipboard()->setMimeData(mime);
         auto *dialog = ui.window->findChild<QObject *>("uploadConfirmDialog");
         const auto asks = [&](const QString &way) {
@@ -3309,9 +3314,6 @@ serve(auth_resume=resume)
         }
         QVERIFY(albumWrites(ui).isEmpty());
 
-        QVERIFY(openMenu("PARTY"));
-        QVERIFY(asks("addPhotos"));
-        pressKey(ui.window, Qt::Key_Return);
         const auto uploads = [&] {
             QStringList out;
             for (const QByteArray &line : fixtures::readFile(ui.dir.filePath("upload.commands")).split('\n'))
@@ -3320,8 +3322,16 @@ serve(auth_resume=resume)
                         + o.value("files").toArray().first().toObject().value("path").toString();
             return out;
         };
-        QTRY_COMPARE(uploads(), QStringList{"PARTY " + photo});
-        QTRY_VERIFY(!dialog->property("visible").toBool());
+        const QStringList files{photo, inFolder, copied};
+        QStringList want;
+        for (int i = 0; i < ways.size(); ++i) {
+            QVERIFY(openMenu("PARTY"));
+            QVERIFY2(asks(ways[i]), qPrintable(ways[i] + ": " + ui.backend->errorMessage()));
+            pressKey(ui.window, Qt::Key_Return);
+            want << "PARTY " + files[i];
+            QTRY_COMPARE(uploads(), want);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+        }
 
         // The album stops taking posts, then all of them do, each time with a menu open.
         QVERIFY(openMenu("PARTY"));
