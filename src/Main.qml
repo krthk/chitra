@@ -3116,6 +3116,16 @@ ApplicationWindow {
                                 }
                                 if (backend.gridGranularity === nextGranularity)
                                     return
+                                // At the top of the grid the anchor is the top. A zoom out keeps the focused photo in view instead.
+                                if (anchor && anchor.atTop && anchor.focused >= 0) {
+                                    const item = gridList.itemAtIndex(backend.rowModel.rowForAssetIndex(anchor.focused))
+                                    const day = backend.rowModel.localDayAt(anchor.focused)
+                                    const y = item.y - gridList.contentY + item.height * 0.5
+                                    anchor = Object.assign({}, anchor, {
+                                        atTop: false, asset: anchor.focused, header: false, screenY: y, originY: listOriginY + y,
+                                        year: day > 0 ? Math.floor(day / 10000) : anchor.year, month: day > 0 ? Math.floor(day / 100) % 100 : anchor.month
+                                    })
+                                }
                                 const order = ["years", "months", "days", "all"]
                                 const dir = order.indexOf(nextGranularity) > order.indexOf(backend.gridGranularity) ? 1 : -1
                                 let targetYear = (anchor && anchor.year > 0) ? anchor.year : activeYear

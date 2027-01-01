@@ -12,7 +12,7 @@
 #include <QSemaphore>
 #include <QQuickImageProvider>
 
-// seedMultiYearCatalog's months, green, but March 2019 has 600 photos on 20 days: red ones, and "big-400" blue.
+// seedMultiYearCatalog's months, green, without December 2021, but March 2019 has 600 photos on 20 days: red ones, and "big-400" blue.
 static bool seedBigMonthCatalog(const QString &dataDir, const QString &rootDir) {
     chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
     const QDir root(rootDir);
@@ -23,7 +23,7 @@ static bool seedBigMonthCatalog(const QString &dataDir, const QString &rootDir) 
     QVector<chitra::LightAsset> assets;
     QHash<QString, QString> files;
     for (QDate month(2018, 1, 15); month <= QDate(2026, 12, 15); month = month.addMonths(1)) {
-        if (month != QDate(2019, 3, 15))
+        if (month != QDate(2019, 3, 15) && month != QDate(2021, 12, 15))
             addMonth(assets, files, month, 6, green);
     }
     for (int i = 0; i < 600; ++i) {
@@ -3451,8 +3451,11 @@ serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
         zoomAt(at, -1);
         auto *cards = named(ui.root, "monthsList");
         QVERIFY(cards);
+        const qreal cardsY = cards->property("contentY").toReal();
+        auto *wheel = cards->property("wheel").value<QObject *>();
+        QVERIFY(wheel);
         waylandWheel(ui.window, cards, 1);
-        QTRY_VERIFY(!cards->property("moving").toBool());
+        QTRY_VERIFY(!wheel->property("easing").toBool() && qAbs(cards->property("contentY").toReal() - cardsY) > 20);
         auto *march = named(ui.root, "monthCard_2019_3");
         QVERIFY(march && inViewport(march, cards));
         zoomAt(march->mapToScene(QPointF(march->width() / 2, march->height() / 2)), 1);
@@ -3470,6 +3473,59 @@ serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
         QVERIFY(first);
         QVERIFY(qAbs(first->mapToScene(QPointF(0, first->height() / 2)).y() - there.y()) <= first->height() + 42);
         QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2019-04-0"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A year's card stands for its December. One without photos then opens at its heading, also at the pointer.
+    void zoomIntoAYearWithoutDecemberKeepsItsHeight() {
+        UiHarness ui;
+        QVERIFY(ui.init("zoom-no-december", "en", false, seedBigMonthCatalog));
+        pressChar(ui.window, '1');
+        QTRY_VERIFY(named(ui.root, "timelineYear_2021"));
+        click(ui.window, named(ui.root, "timelineYear_2021"));
+        QTRY_VERIFY(named(ui.root, "yearCard_2021") && inViewport(named(ui.root, "yearCard_2021"), named(ui.root, "yearsList")));
+        settle(ui.window);
+        auto *card = named(ui.root, "yearCard_2021");
+        const QPointF at = card->mapToScene(QPointF(card->width() / 2, card->height() - 10));
+        ctrlWheel(ui.window, at, 1);
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
+        QTRY_VERIFY(!named(ui.root, "gridArea")->property("zoomBusy").toBool());
+        auto *november = named(ui.root, "monthCard_2021_11");
+        QVERIFY(november);
+        const qreal below = november->mapToScene(QPointF()).y() - at.y(); // the heading is between them
+        QVERIFY2(below > 0 && below < 80, qPrintable(QString("November is %1 px below the pointer").arg(below)));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // By keyboard at the top of the grid: the focused photo further down is still what stays.
+    void keyboardZoomAtTheTopKeepsTheFocusedPhoto() {
+        UiHarness ui;
+        QVERIFY(ui.init("zoom-keys-top", "en", false, seedBigMonthCatalog));
+        ui.backend->setDaysTileZoom(0.15);
+        auto *area = named(ui.root, "gridArea");
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(area && grid);
+        QTRY_VERIFY(!area->property("zoomBusy").toBool());
+        const QString key = "icloud|2026-07-0";
+        QTRY_VERIFY(ui.visibleTile(key));
+        ui.backend->setFocusedIndex(ui.backend->rowModel()->indexForKey(key));
+        settle(ui.window);
+        QVERIFY(grid->property("atYBeginning").toBool());
+        const qreal y = ui.visibleTile(key)->mapToScene(QPointF()).y();
+        pressChar(ui.window, '-');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
+        QTRY_VERIFY(!area->property("zoomBusy").toBool());
+        QCOMPARE(area->property("activeMonth").toInt(), 7);
+        auto *card = named(ui.root, "monthCard_2026_7");
+        QVERIFY(card);
+        const QRectF rect = card->mapRectToScene(card->boundingRect());
+        QVERIFY2((y >= rect.top() && y <= rect.bottom()) || named(ui.root, "monthsList")->property("atYBeginning").toBool(),
+                 qPrintable(QString("photo at %1, its card at %2").arg(y).arg(rect.top())));
+        pressChar(ui.window, '+');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+        QTRY_VERIFY(!area->property("zoomBusy").toBool());
+        QTRY_VERIFY(ui.visibleTile(key));
+        QVERIFY(qAbs(ui.visibleTile(key)->mapToScene(QPointF()).y() - y) < 2);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

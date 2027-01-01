@@ -146,7 +146,9 @@ Item {
         const list = shownList()
         if (y === undefined || !list)
             return
-        const row = rowWith(list.rows, card => card.year === year && (granularity === "years" || card.month === month))
+        let row = rowWith(list.rows, card => card.year === year && (granularity === "years" || card.month === month))
+        if (row < 0) // no such month: its year's heading, as above
+            row = list.rows.findIndex(r => r.year === year)
         const item = row >= 0 ? list.itemAtIndex(row) : null
         if (item)
             list.wheel.setPosition(item.y + item.height / 2 - (y - list.y))
