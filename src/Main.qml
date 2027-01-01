@@ -6614,13 +6614,19 @@ ApplicationWindow {
         property string albumTitle: ""
         property int itemCount: 0
         property bool isShared: false
+        // Files go to the library first, then to a Shared Album that takes the user's posts (Q74).
+        readonly property bool takesFiles: {
+            const _revision = backend.sharedAlbums.revision // canPost() asked again when the list changes
+            return backend.canUpload
+                && (isShared ? backend.canPostFiles && backend.sharedAlbums.canPost(albumId) : backend.canAlbums)
+        }
         readonly property bool canChange: !isShared && backend.canAlbums && !backend.deletingAlbum && !backend.renamingAlbum
         items: [
             { id: "exportAlbum", visible: itemCount > 0, text: qsTr("Export Album…") },
             { separator: true },
-            { id: "addPhotos", visible: !isShared && backend.canUpload, text: qsTr("Add Photos…") },
-            { id: "addFolder", visible: !isShared && backend.canUpload, text: qsTr("Add Folder…") },
-            { id: "pasteIntoAlbum", visible: !isShared && backend.canUpload, text: qsTr("Paste into Album") },
+            { id: "addPhotos", visible: takesFiles, text: qsTr("Add Photos…") },
+            { id: "addFolder", visible: takesFiles, text: qsTr("Add Folder…") },
+            { id: "pasteIntoAlbum", visible: takesFiles, text: qsTr("Paste into Album") },
             { separator: true },
             { id: "renameAlbum", visible: canChange, text: qsTr("Rename Album…") },
             { id: "deleteAlbum", visible: canChange, destructive: true,

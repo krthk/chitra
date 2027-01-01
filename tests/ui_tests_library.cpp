@@ -3109,7 +3109,7 @@ serve(auth_resume=resume)
         };
         QVERIFY(ui.window->property("deleteAlbumSheet").value<QObject *>() == nullptr); // costs nothing until asked
 
-        // Folders and Shared Albums have no menu.
+        // A folder has no menu, nor has an empty Shared Album that takes no posts.
         for (auto *row : {albumRow(ui, "FOLD"), named(ui.root, "sharedAlbum_0")}) {
             rightClick(ui.window, row);
             settle(ui.window);
@@ -3242,6 +3242,116 @@ serve(auth_resume=resume)
         QCOMPARE(offered(), QStringList());
         QTRY_COMPARE(albumWrites(ui), QStringList{"album_delete INNER"});
         QVERIFY(albumRow(ui, "INNER")); // until iCloud confirms it
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The ids in the album menu, top to bottom.
+    static QStringList albumMenuItems(const UiHarness &ui) {
+        QStringList out;
+        for (const QVariant &item : albumMenu(ui)->property("normalizedItems").toList())
+            if (const QString id = item.toMap().value("id").toString(); !id.isEmpty())
+                out << id;
+        return out;
+    }
+
+    // A Shared Album that takes the user's posts has the same ways in as an album of their own (Q74),
+    // from the menu of its row, and each asks before anything is sent. One that takes none offers only
+    // Export Album…, and the menu follows what iCloud takes while it is open.
+    void addFilesFromASharedAlbumsMenu() {
+        UiHarness ui;
+        openWithAlbums(ui, "shared-album-menu", "en", true, {1280, 800}, false, 12, postable()
+            + "INSERT INTO assets (source_id, asset_id, master_id, capture_epoch_ms, local_day)"
+              " SELECT 'icloud_shared', 'sh-' || substr(asset_id, 7), asset_id, capture_epoch_ms, local_day FROM assets"
+              " WHERE asset_id < 'sel-002';"
+              "INSERT INTO album_assets (source_id, album_id, asset_id)"
+              " SELECT 'icloud_shared', 'SH1', asset_id FROM assets WHERE source_id = 'icloud_shared';");
+        if (QTest::currentTestFailed())
+            return;
+        QTRY_VERIFY(ui.backend->canPostFiles() && ui.backend->sharedAlbums().size() == 6);
+        const QStringList ways{"addPhotos", "addFolder", "pasteIntoAlbum"};
+        const auto openMenu = [&](const QString &albumId) {
+            rightClick(ui.window, sharedRow(ui, albumId));
+            const bool opened = QTest::qWaitFor([&] { return albumMenu(ui)->property("opened").toBool(); });
+            settle(ui.window);
+            return opened && albumMenu(ui)->property("albumId").toString() == albumId;
+        };
+        QVERIFY(openMenu("SH1"));
+        QCOMPARE(albumMenuItems(ui), QStringList{"exportAlbum"});
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!albumMenu(ui)->property("visible").toBool());
+
+        // Each way in asks about that album, with another view open, and sends nothing by itself.
+        const QString photo = sourcePath("fixtures/cc0/001-matterhorn-sunset.jpg");
+        QVERIFY(QDir(ui.dir.path()).mkdir("folder"));
+        // A file of its own for each, so that one way in can't pass for another.
+        const QString inFolder = ui.dir.filePath("folder/one.jpg");
+        const QString copied = sourcePath("fixtures/cc0/003-kyoto-blossoms-live.jpg");
+        QVERIFY(QFile::copy(sourcePath("fixtures/cc0/002-copenhagen-nyhavn.jpg"), inFolder));
+        QVERIFY(QFile::exists(copied));
+        ui.picker.nextFiles = {photo};
+        for (int i = 0; i < 2; ++i) // cancelled, then posted
+            ui.picker.enqueueDirectory(ui.dir.filePath("folder"));
+        auto *mime = new QMimeData;
+        mime->setUrls({QUrl::fromLocalFile(copied)});
+        QGuiApplication::clipboard()->setMimeData(mime);
+        auto *dialog = ui.window->findChild<QObject *>("uploadConfirmDialog");
+        const auto asks = [&](const QString &way) {
+            click(ui.window, named(ui.root, "contextMenuItem_" + way));
+            return QTest::qWaitFor([&] {
+                auto *post = named(ui.root, "uploadConfirmAddButton");
+                return dialog->property("opened").toBool() && post && post->hasActiveFocus();
+            });
+        };
+        for (const QString &way : ways) {
+            QVERIFY(openMenu("PARTY")); // an empty one
+            QCOMPARE(albumMenuItems(ui), ways);
+            if (way == ways.first())
+                QVERIFY(ui.snapshot("menu"));
+            QVERIFY2(asks(way), qPrintable(way + ": " + ui.backend->errorMessage()));
+            QCOMPARE(ui.backend->uploads()->confirmText(), QString("Post 1 file to “Trip party”?"));
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+        }
+        QVERIFY(albumWrites(ui).isEmpty());
+
+        const auto uploads = [&] {
+            QStringList out;
+            for (const QByteArray &line : fixtures::readFile(ui.dir.filePath("upload.commands")).split('\n'))
+                if (const QJsonObject o = QJsonDocument::fromJson(line).object(); o.value("cmd").toString() == "upload")
+                    out << o.value("post_album_id").toString() + ' '
+                        + o.value("files").toArray().first().toObject().value("path").toString();
+            return out;
+        };
+        const QStringList files{photo, inFolder, copied};
+        QStringList want;
+        for (int i = 0; i < ways.size(); ++i) {
+            QVERIFY(openMenu("PARTY"));
+            QVERIFY2(asks(ways[i]), qPrintable(ways[i] + ": " + ui.backend->errorMessage()));
+            pressKey(ui.window, Qt::Key_Return);
+            want << "PARTY " + files[i];
+            QTRY_COMPARE(uploads(), want);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+        }
+
+        // The album stops taking posts, then all of them do, each time with a menu open.
+        QVERIFY(openMenu("PARTY"));
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE albums SET can_post = 0 WHERE album_id = 'PARTY';"));
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "albums_updated"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!albumMenuItems(ui).contains("addPhotos"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!albumMenu(ui)->property("visible").toBool());
+        QVERIFY(openMenu("GAMES"));
+        QCOMPARE(albumMenuItems(ui), ways);
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "shared_closed"));
+        ui.backend->refreshNow();
+        QTRY_COMPARE(albumMenuItems(ui), QStringList());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!albumMenu(ui)->property("visible").toBool());
+        rightClick(ui.window, sharedRow(ui, "GAMES"));
+        settle(ui.window);
+        QVERIFY(!albumMenu(ui)->property("visible").toBool());
+        QGuiApplication::clipboard()->clear();
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
