@@ -81,22 +81,22 @@ void BurstController::read(const QStringList &tops, Also also, const Gen &gen,
         for (const QString &top : tops) {
             const auto [sourceId, assetId] = splitCompositeKey(top);
             QVector<Frame> frames;
-            QSet<QString> folded;
-            if (also == Also::Folded) {
-                for (const LightAsset &asset : db->loadBurstFrames(sourceId, assetId, false))
-                    folded.insert(asset.assetId);
-                folded.remove(assetId);
-            }
             for (const LightAsset &asset : db->loadBurstFrames(sourceId, assetId, whole)) {
                 if (*gen != asked)
                     return;
                 Frame frame{asset};
-                frame.folded = folded.contains(asset.assetId);
                 if (also == Also::Pictures) {
                     for (const QString &key : CacheManager::lookupKeys(asset, CacheTier::Thumb))
                         frame.here = frame.here || !cache->lookupPath(key, CacheTier::Thumb, false).isEmpty();
                 }
                 frames.push_back(std::move(frame));
+            }
+            if (also == Also::Folded) { // read last: one that became a favorite since the others were read isn't among them
+                QSet<QString> folded;
+                for (const LightAsset &asset : db->loadBurstFrames(sourceId, assetId, false))
+                    folded.insert(asset.assetId);
+                for (Frame &frame : frames)
+                    frame.folded = frame.asset.assetId != assetId && folded.contains(frame.asset.assetId);
             }
             stacks.push_back(std::move(frames));
         }
