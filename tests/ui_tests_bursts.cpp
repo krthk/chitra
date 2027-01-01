@@ -696,14 +696,16 @@ private slots:
         QTRY_COMPARE(pictureInViewer(ui), QString("before"));
         auto *image = named(ui.root, "viewerImage");
         const int height = named(ui.root, "viewerZoom")->height();
-        QSignalSpy resized(image, SIGNAL(sourceSizeChanged()));
+        // Not its signal: Qt sends that again, for the same size, when a picture is loaded.
+        const QSize size = image->property("sourceSize").toSize();
+        QVERIFY(size.width() > 1);
         for (const char *id : {"b-2", "after", "c-1", "last"}) {
             pressKey(ui.window, Qt::Key_Right);
             QTRY_COMPARE(pictureInViewer(ui), QString(id));
             QVERIFY(QQuickTest::qWaitForPolish(ui.window));
             QCOMPARE(named(ui.root, "viewerZoom")->height() < height, burst(ui)->count() > 0);
+            QCOMPARE(image->property("sourceSize").toSize(), size);
         }
-        QCOMPARE(resized.size(), 0);
     }
 
     void wheelScrollsTheStrip() {

@@ -153,8 +153,6 @@ private:
     // if `gen` has moved on by then.
     using Gen = std::shared_ptr<std::atomic_int>;
     void read(const QStringList &tops, bool pictures, const Gen &gen, std::function<void(const QVector<QVector<Frame>> &)> done);
-    // Those of these photos that the catalog still has, in the same way.
-    void stillThere(const QVector<LightAsset> &frames, const Gen &gen, std::function<void(const QVector<LightAsset> &)> done);
     void clearStack();
     void setFrames(QVector<LightAsset> frames, int current);
     void keepFrames(const QVector<LightAsset> &left);

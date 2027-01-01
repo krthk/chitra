@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 #include <utility>
 
 #include "cachemanager.h"
@@ -14,6 +15,19 @@
 #include "thumbimageprovider.h"
 
 namespace chitra {
+
+namespace {
+
+// What the viewer and its strip show of a photo.
+bool sameDetails(const LightAsset &a, const LightAsset &b) {
+    const auto of = [](const LightAsset &p) {
+        return std::tie(p.filename, p.thumbChecksum, p.editedChecksum, p.originalChecksum, p.captureEpochMs, p.addedEpochMs,
+                        p.tzOffsetSec, p.localDay, p.width, p.height, p.flags, p.durationSec);
+    };
+    return of(a) == of(b);
+}
+
+} // namespace
 
 QVariant BurstFrames::data(const QModelIndex &index, int role) const {
     if (index.row() < 0 || index.row() >= m_frames.size())
@@ -327,7 +341,7 @@ void BurstController::keepFrames(const QVector<LightAsset> &left) {
             if (i < m_stack.current)
                 --m_stack.current;
             changed = true;
-        } else if (frame->flags != frames.at(i).flags || frame->thumbChecksum != frames.at(i).thumbChecksum) {
+        } else if (!sameDetails(*frame, frames.at(i))) {
             frames[i] = *frame;
             emit m_stack.frames.dataChanged(m_stack.frames.index(i), m_stack.frames.index(i));
             changed = true;
@@ -342,7 +356,7 @@ void BurstController::keepFrames(const QVector<LightAsset> &left) {
         setFrames({}, -1);
     if (after.compositeKey() != before.compositeKey())
         emit frameChanged(true, false);
-    else if (after.flags != before.flags || after.thumbChecksum != before.thumbChecksum)
+    else if (!sameDetails(after, before))
         emit frameChanged(false, false);
     emit stackChanged();
 }
@@ -401,11 +415,11 @@ void BurstController::catalogChanged(const QHash<QString, int> &counts) {
     if (m_peek.index >= 0 && counts.value(m_peek.key) != peekCount()) {
         endPeek();
     } else if (m_peek.index >= 0) {
-        QVector<LightAsset> frames;
-        for (const Frame &frame : std::as_const(m_peek.frames))
-            frames.push_back(frame.asset);
-        stillThere(frames, m_peekGen, [this](const QVector<LightAsset> &left) {
-            if (left.size() < peekCount())
+        read({m_peek.key}, false, m_peekGen, [this](const QVector<QVector<Frame>> &stacks) {
+            const QVector<Frame> &now = stacks.first();
+            if (!std::equal(now.cbegin(), now.cend(), m_peek.frames.cbegin(), m_peek.frames.cend(), [](const Frame &a, const Frame &b) {
+                    return a.asset.compositeKey() == b.asset.compositeKey();
+                }))
                 endPeek();
         });
     } else if (!m_peek.key.isEmpty()) {
@@ -418,21 +432,15 @@ void BurstController::catalogChanged(const QHash<QString, int> &counts) {
 }
 
 void BurstController::checkStack() {
-    stillThere(m_stack.frames.m_frames, m_stackGen, [this](const QVector<LightAsset> &left) {
-        if (m_stack.current < 0)
-            return;
-        if (std::none_of(left.cbegin(), left.cend(), [this](const LightAsset &a) { return a.compositeKey() == m_stack.key; }))
-            emit topGone();
-        else
-            keepFrames(left);
-    });
-}
-
-void BurstController::stillThere(const QVector<LightAsset> &frames, const Gen &gen, std::function<void(const QVector<LightAsset> &)> done) {
-    m_pool->start([self = QPointer<BurstController>(this), db = m_db, frames, gen, asked = gen->load(), done = std::move(done)] {
-        QMetaObject::invokeMethod(qApp, [self, left = db->stillThere(frames), gen, asked, done] {
-            if (self && *gen == asked)
-                done(left);
+    m_pool->start([self = QPointer<BurstController>(this), db = m_db, frames = m_stack.frames.m_frames, gen = m_stackGen->load()] {
+        QMetaObject::invokeMethod(qApp, [self, left = db->stillThere(frames), gen] {
+            if (!self || gen != *self->m_stackGen || self->m_stack.current < 0)
+                return;
+            const QString &top = self->m_stack.key;
+            if (std::none_of(left.cbegin(), left.cend(), [&](const LightAsset &a) { return a.compositeKey() == top; }))
+                emit self->topGone();
+            else
+                self->keepFrames(left);
         }, Qt::QueuedConnection);
     });
 }

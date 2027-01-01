@@ -550,9 +550,25 @@ private slots:
         s.answer();
         QCOMPARE(s.burst->peekKey(), QString());
 
+        // The one that went has a tile of its own now.
+        s.burst->peek(kTop, 0.1);
+        s.answer();
+        QVERIFY(s.sql("UPDATE assets SET is_hidden = 0, is_favorite = 1 WHERE asset_id = 'b-9'; UPDATE assets SET is_deleted = 0 WHERE asset_id = 'b-3'"));
+        s.burst->catalogChanged({{kTop, 9}});
+        s.answer();
+        QCOMPARE(s.burst->peekKey(), QString());
+        QVERIFY(s.sql("UPDATE assets SET is_hidden = 2, is_favorite = 0 WHERE asset_id = 'b-9'; UPDATE assets SET is_deleted = 1 WHERE asset_id = 'b-3'"));
+
         s.burst->openStack(kTop, 9);
         s.answer();
         s.burst->show(s.strip().indexOf("b-2"));
+        QVERIFY(s.sql("UPDATE assets SET capture_epoch_ms = capture_epoch_ms - 60000 WHERE asset_id = 'b-2'"));
+        const qint64 taken = s.burst->frameOnShow()->captureEpochMs;
+        frameChanged.clear();
+        s.burst->catalogChanged({{kTop, 9}});
+        s.answer();
+        QCOMPARE(s.burst->frameOnShow()->captureEpochMs, taken - 60000);
+        QCOMPARE(frameChanged, (QList<QVariantList>{{false, false}}));
         frameChanged.clear();
         QVERIFY(replace("b-2", "b-3"));
         s.burst->catalogChanged({{kTop, 9}});
