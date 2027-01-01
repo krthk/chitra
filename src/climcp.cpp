@@ -324,17 +324,27 @@ QString optionName(const char *argument) {
 }
 
 // What a command said, with its options that are arguments of the tool named as the agent knows them.
-// Marked as names, or "no_location in place of place" would be hard to read. What a message quotes is the
-// caller's own value (an album titled "--place"), and stays as it was given.
-QString inArguments(const QString &message, const QList<Param> &params) {
-    QStringList parts = message.split(QLatin1Char('"'));
-    for (qsizetype i = 0; i < parts.size(); i += 2) { // every second part is inside quotes
-        for (const Param &param : params) {
-            const QRegularExpression option(QStringLiteral("(?<![\\w-])") + optionName(param.name) + QStringLiteral("(?![\\w-])"));
-            parts[i].replace(option, QLatin1Char('`') + QLatin1String(param.name) + QLatin1Char('`'));
+// Marked as names, or "no_location in place of place" would be hard to read. A value of the call that the
+// message repeats (an album titled "--place", a folder /tmp/--to) stays as it was given.
+QString inArguments(QString message, const QList<Param> &params, const QJsonObject &arguments = {}) {
+    QStringList given;
+    for (const QJsonValue &value : arguments) {
+        for (const QJsonValue &each : value.isArray() ? value.toArray() : QJsonArray{value}) {
+            if (each.toString().contains(QLatin1String("--")))
+                given << each.toString();
         }
     }
-    return parts.join(QLatin1Char('"'));
+    std::sort(given.begin(), given.end(), [](const QString &a, const QString &b) { return a.size() > b.size(); });
+    const auto standIn = [](qsizetype n) { return QString(QChar(char16_t(0xE000 + n))); }; // a private-use character
+    for (qsizetype n = 0; n < given.size(); ++n)
+        message.replace(given.at(n), standIn(n));
+    for (const Param &param : params) {
+        const QRegularExpression option(QStringLiteral("(?<![\\w-])") + optionName(param.name) + QStringLiteral("(?![\\w-])"));
+        message.replace(option, QLatin1Char('`') + QLatin1String(param.name) + QLatin1Char('`'));
+    }
+    for (qsizetype n = 0; n < given.size(); ++n)
+        message.replace(standIn(n), given.at(n));
+    return message;
 }
 
 // iCloud's own link in a "too_large" entry, or why there is none.
@@ -783,7 +793,7 @@ QJsonObject callTool(const Tool &tool, const QJsonObject &arguments) {
         data.insert(QStringLiteral("shown"), arguments.value(QStringLiteral("id")));
     else
         return toolError(run.messages.isEmpty() ? QStringLiteral("the command failed")
-                                                : inArguments(run.messages.join('\n'), paramsOf(tool)));
+                                                : inArguments(run.messages.join('\n'), paramsOf(tool), arguments));
 
     // `export` says why a file is missing here, not in a message.
     if (data.contains(QStringLiteral("missing"))) {
@@ -791,7 +801,7 @@ QJsonObject callTool(const Tool &tool, const QJsonObject &arguments) {
         for (const QJsonValue &each : data.value(QStringLiteral("missing")).toArray()) {
             QJsonObject entry = each.toObject();
             entry.insert(QStringLiteral("reason"),
-                         inArguments(entry.value(QStringLiteral("reason")).toString(), paramsOf(tool)));
+                         inArguments(entry.value(QStringLiteral("reason")).toString(), paramsOf(tool), arguments));
             missing << entry;
         }
         data.insert(QStringLiteral("missing"), missing);
@@ -801,7 +811,7 @@ QJsonObject callTool(const Tool &tool, const QJsonObject &arguments) {
     // What --place turned out to mean. (export's messages are its progress.)
     if (tool.readOnly && run.code == 0) {
         for (const QString &message : run.messages)
-            notes.append(textContent(QStringLiteral("Note: ") + inArguments(message, paramsOf(tool))));
+            notes.append(textContent(QStringLiteral("Note: ") + inArguments(message, paramsOf(tool), arguments)));
     }
     return toolResult(data, notes);
 }

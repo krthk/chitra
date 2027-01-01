@@ -1879,10 +1879,16 @@ private slots:
         // Only whole options that are the tool's arguments: the album's title comes back as it was.
         const QString other = error("search", {{"album", "--by --total --to-day --to_x"}});
         QVERIFY2(other.contains("\"--by --total --to-day --to_x\""), qPrintable(other));
-        // What a message quotes is the caller's own value, even one that is spelled as an option of the tool.
-        for (const char *title : {"--place", "trip--place", "a --to b"}) {
-            const QString quoted = error("search", {{"album", title}});
-            QVERIFY2(quoted.contains(QLatin1Char('"') + QLatin1String(title) + QLatin1Char('"')), qPrintable(quoted));
+        // A value of the call that a message repeats stays as it was given, even one spelled as an option of the
+        // tool, with or without quotes around it.
+        for (const char *title : {"--place", "trip--place", "a --to b", "the \"--place\" trip"}) {
+            const QString repeated = error("search", {{"album", title}});
+            QVERIFY2(repeated.contains(QLatin1String(title)), qPrintable(repeated));
+        }
+        for (const auto &[argument, value] : {std::pair{"person", "--place"}, {"like", "--from"}}) {
+            const QString repeated = error("search", {{argument, value}});
+            QVERIFY2(repeated.contains(QLatin1String(value)) && !repeated.contains(QLatin1Char('`') + QLatin1String(value + 2)),
+                     qPrintable(repeated));
         }
 
         // Why a file is missing is in the result, not in a message.
