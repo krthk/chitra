@@ -3584,8 +3584,10 @@ bool Backend::isConnecting() const {
 void Backend::importWaiting() {
     if (!m_uploads || m_importsWaiting.isEmpty() || (!canUpload() && isConnecting()))
         return;
+    // Albums take files only once the libraries are open, later than the library itself does.
+    const bool albumsReady = m_albumsRead && (canAlbums() || canPostFiles() || !isConnecting());
     for (const auto &[files, album] : std::exchange(m_importsWaiting, {})) {
-        if (!album.isEmpty() && m_albums.isEmpty() && canUpload())
+        if (!album.isEmpty() && !albumsReady)
             m_importsWaiting.push_back({files, album});
         else
             m_uploads->addUrls(files, album);

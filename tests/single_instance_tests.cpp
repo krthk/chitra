@@ -149,6 +149,10 @@ def released(name):
         time.sleep(0.02)
 def auth_resume(msg):
     auth()
+    if (data / 'hold-albums').exists():  # as while the libraries open
+        emit('capabilities', canUpload=True)
+        note(data / 'albums-held', 'yes')
+        released('open-albums')
     emit('capabilities', canAlbums=True, canUpload=True)
 def uploads(msg):
     note(data / 'upload-commands', ' '.join([str(msg.get('album_id')), *(f['path'] for f in msg['files'])]))
@@ -1844,6 +1848,12 @@ private slots:
         image.fill(Qt::red);
         QVERIFY(image.save(photo));
         QVERIFY(!SingleInstance::isRunning());
+        // Albums can't be added to yet when the library can (and the files aren't refused for it).
+        QVERIFY(mark("hold-albums"));
+        const auto clean = qScopeGuard([&] {
+            for (const char *file : {"hold-albums", "albums-held", "open-albums"})
+                QFile::remove(m_dataHome.filePath(file));
+        });
         qputenv("OMARCHY_LOOK_SCREENSHOT", m_dataHome.filePath("import.png").toUtf8()); // and it quits, should this test fail
         qputenv("OMARCHY_LOOK_DELAY_MS", "25000");
         auto process = fetchingCli({"import", photo, "--album", "alb/1"}, sidecarPath());
@@ -1852,6 +1862,9 @@ private slots:
         qunsetenv("OMARCHY_LOOK_DELAY_MS");
         QVERIFY(finished);
         QCOMPARE(process->exitCode(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(m_dataHome.filePath("albums-held")), 20000);
+        QTest::qWait(300);
+        QVERIFY(mark("open-albums"));
         QTRY_COMPARE_WITH_TIMEOUT(QString::fromUtf8(fixtures::readFile(log)).trimmed(), "alb/1 " + photo, 20000);
         const uint app = QDBusConnection::sessionBus().interface()->servicePid(SingleInstance::serviceName());
         QVERIFY(app > 0);
