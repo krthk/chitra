@@ -16,7 +16,8 @@ that log (``tok-<zone>-<n>``), and the client's ``iter_changes(zone_req=...)``
 replays it in ``changes/zone`` pages of pyicloud's own models, each with the token
 of its end. A photo's asset and master come with the fields ``records/lookup`` gives of
 them, as a sample of a real account's did (#825). A deletion without a type is a
-``CKTombstoneRecord``. The Personal Library's stand-ins of Shared Library photos
+``CKTombstoneRecord``. One record that the models can't parse (``unreadable``) fails its whole answer, as in
+pyicloud. The Personal Library's stand-ins of Shared Library photos
 (``touch_stand_ins``) carry ``isSparsePrivateRecord`` (#793).
 
 User albums are CPLAlbum records and one CPLContainerRelation per member, named
@@ -59,7 +60,14 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
 import requests
-from pyicloud.common.cloudkit.models import CKErrorItem, CKRecord, CKTombstoneRecord, CKZoneChangesZone
+from pydantic import ValidationError
+from pyicloud.common.cloudkit.models import (
+    CKErrorItem,
+    CKLookupResponse,
+    CKRecord,
+    CKZoneChangesResponse,
+    CKZoneChangesZone,
+)
 from pyicloud.services.photos import PhotoAsset
 from pyicloud.services.photos.exceptions import PhotosApiError
 from pyicloud.session import PyiCloudSession
@@ -165,30 +173,30 @@ class _FakeClient:
                 CKErrorItem(recordName=record_names[0], serverErrorCode=zone.share) if isinstance(zone.share, str)
                 else CKRecord.model_validate(zone.share)])
         zone.rpc("lookup", len(record_names))
-        records: list[Any] = []
+        records: list[dict[str, Any]] = []
         for rn in record_names:
             if rn in zone.albums:
-                records.append(CKRecord(recordName=rn, recordType="CPLAlbum"))
+                records.append({"recordName": rn, "recordType": "CPLAlbum"})
                 continue
             if rn in zone.deleted_albums:
-                records.append(CKTombstoneRecord(recordName=rn, deleted=True))
+                records.append({"recordName": rn, "deleted": True})
                 continue
             if rn in zone.people:
-                records.append(CKRecord.model_validate(zone.person_record(rn, desired_keys)))
+                records.append(zone.person_record(rn, desired_keys))
                 continue
             key = zone.key_for_name(rn)
             if key is None or not zone.exists(key):
                 continue
             if rn in zone.record_errors:
-                records.append(SimpleNamespace(recordName=rn, serverErrorCode=zone.record_errors[rn]))
+                records.append({"recordName": rn, "serverErrorCode": zone.record_errors[rn]})
                 continue
             if rn in zone.lookup_missing:
                 continue
             if rn in zone.lookup_tombstones:
-                records.append(CKTombstoneRecord(recordName=rn, deleted=True))
+                records.append({"recordName": rn, "deleted": True})
                 continue
-            records.append(CKRecord.model_validate(zone.photo_record(rn, desired_keys)))
-        return SimpleNamespace(records=records)
+            records.append(zone.photo_record(rn, desired_keys))
+        return zone.parse(CKLookupResponse, {"records": zone.sent(records)})
 
     def query(self, *, query: Any, **_: Any) -> Any:
         """Only for people, which no index lists."""
@@ -221,8 +229,9 @@ class _FakeClient:
                                         "bursts": zone.photo_record}[kind](name, zone_req.desiredKeys))
                 more = end < len(zone.changes)
             token = zone.token(end)
-            yield CKZoneChangesZone.model_validate({
-                "zoneID": {"zoneName": zone.name}, "syncToken": token, "moreComing": more, "records": records})
+            yield zone.parse(CKZoneChangesResponse, {"zones": [{
+                "zoneID": {"zoneName": zone.name}, "syncToken": token, "moreComing": more,
+                "records": zone.sent(records)}]}).zones[0]
             if not more:
                 return
 
@@ -239,8 +248,9 @@ class _FakeClient:
                            if change[0] not in zone.feed_leaves_out]
                 more = end < len(zone.changes)
             token = zone.token(end)
-            yield CKZoneChangesZone.model_validate({
-                "zoneID": {"zoneName": zone.name}, "syncToken": token, "moreComing": more, "records": records})
+            yield zone.parse(CKZoneChangesResponse, {"zones": [{
+                "zoneID": {"zoneName": zone.name}, "syncToken": token, "moreComing": more,
+                "records": zone.sent(records)}]}).zones[0]
             if not more:
                 return
 
@@ -398,6 +408,7 @@ class FakeZone:
         self.fault_hook: Callable[[str, int], None] | None = None
         self.deleted_index_behind: set[int] = set()  # still listed, as deleted, after a restore
         self.deleted_index_ignores_rank = False  # a Recently Deleted index that answers every page alike
+        self.unreadable: set[str] = set()  # records that pyicloud can't parse, in changes/zone and lookups
         # recordName -> serverErrorCode: lookups return an error entry for these instead.
         self.record_errors: dict[str, str] = {}
         self.lookup_tombstones: set[str] = set()  # recordNames lookups answer with a tombstone, no error code
@@ -529,6 +540,18 @@ class FakeZone:
         return [change for i, change in enumerate(self.changes[pos:end], pos) if self._last_change[change[0]] == i]
 
     # --- hooks ----------------------------------------------------------
+    def sent(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """These records as an answer has them: the ``unreadable`` ones in a form that pyicloud can't parse."""
+        return [rec | {"fields": "not fields"} if rec["recordName"] in self.unreadable else rec for rec in records]
+
+    @staticmethod
+    def parse(model: Any, answer: dict[str, Any]) -> Any:
+        """The answer as pyicloud's Photos client gives it, which refuses the whole of it for one bad record."""
+        try:
+            return model.model_validate(answer)
+        except ValidationError as exc:
+            raise PhotosApiError("Response validation failed", payload=answer) from exc
+
     def rpc(self, kind: str, size: int, *, offset: int = -1) -> None:
         with self.lock:
             self.rpc_counts[kind] = self.rpc_counts.get(kind, 0) + 1
