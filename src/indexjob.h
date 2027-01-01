@@ -33,7 +33,8 @@ class IndexJob : public QObject {
     //   how many are left for another time
     //   looked: by stage, the photos that needn't be looked at any more
     //   Asked for "all" (AutoIndex): faces, text: photos to download for these, instead of the last three;
-    //   also with setup, when the text isn't known yet
+    //   also with setup, when the text isn't known yet. onlyLast: of `local`, only what comes after all downloads:
+    //   the names of faces, and the text of photos that don't look like they hold any (others)
     Q_PROPERTY(QVariantMap plan READ plan NOTIFY planChanged)
     Q_PROPERTY(bool running READ isRunning NOTIFY runningChanged)
     Q_PROPERTY(bool stopping READ isStopping NOTIFY statusChanged)
@@ -62,8 +63,8 @@ public:
     // What the plan says. False when there is nothing to do or it can't be done now.
     Q_INVOKABLE bool start();
     // One step of what the plan for "all" says: "local", or "faces" or "text" with as many photos to download.
-    // gentle: on battery, sparing the processor.
-    bool startStep(const QString &kind, int fetch, bool gentle);
+    // gentle: on battery, sparing the processor. onCpu: without the GPU, which the work before had to give up on.
+    bool startStep(const QString &kind, int fetch, bool gentle, bool onCpu);
     // Whether `gentle` makes a difference to what it is at: not to a download, on a GPU or to naming, as far as it says.
     bool heedsGentle() const { return m_heedsGentle; }
     // Of the last run, once it has ended.
@@ -73,6 +74,10 @@ public:
     // Only the app can download where the library is stored: `chitra index` can't, now or later.
     bool isNotShareable() const { return m_outcome == QLatin1String("not_shareable"); }
     int photosRead() const { return m_read; } // of those downloaded, for their text or faces
+    // It read some of the photos that come last and left more, once its time for them was over: another run gets further.
+    bool readsOn() const { return m_readsOn; }
+    // There is a GPU, but its software couldn't be installed or it failed: the run went on without it.
+    bool gaveUpOnGpu() const { return m_gaveUpOnGpu; }
     QString errorCode() const { return m_errorCode; }
     // It ends the batch it is at; everything done so far is kept.
     Q_INVOKABLE void stop();
@@ -94,8 +99,9 @@ signals:
 
 private:
     void setPlan(QVariantMap plan);
-    // makeWay: the larger images are the first to leave a full cache; there has to be room for a batch.
-    void launch(const QString &kind, int fetch, bool makeWay = false, bool gentle = false);
+    // step: AutoIndex goes on with what it leaves. Else it stays until no photos are left to read. The larger images of a
+    // step are the first to leave a full cache; there has to be room for a batch.
+    void launch(const QString &kind, int fetch, bool step = false, bool gentle = false, bool onCpu = false);
     void takeStatus(const QJsonObject &status);
     void readLines();
     void show(const QJsonObject &event);
@@ -117,6 +123,8 @@ private:
     bool m_wasStopped = false;
     bool m_succeeded = false;
     bool m_heedsGentle = true;
+    bool m_readsOn = false;
+    bool m_gaveUpOnGpu = false;
     QString m_statusText;
     QString m_timeLeft;
     QJsonObject m_progress;
@@ -125,7 +133,9 @@ private:
     qint64 m_left = 0;
     int m_failed = 0; // of the downloads
     int m_read = 0;
-    QVariantMap m_looked; // the plan's, while the run is at the photos here
+    QVariantMap m_looked; // the plan's and those since, while the run is at the photos here
+    qint64 m_others = 0; // of m_looked, those the stage it is at doesn't look at
+    qint64 m_before = 0; // and those of them it counts on from
     bool m_downloadSkipped = false; // iCloud was offline from the start
     QThreadPool m_pool; // one thread
 };

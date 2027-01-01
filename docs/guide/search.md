@@ -19,7 +19,7 @@ types, cameras and file names work without it. Nothing you search for leaves thi
 | `Japan`, `Bavaria`, `Europe`, `Santa Cruz` | Photos taken in a country, state, continent, city or town ([more about places](#places)) |
 | `2019`, `June 2021`, `sep 12 2025 to nov 8 2025`, `sep – nov 2025` | Photos from those days |
 | `yesterday`, `last week`, `this month`, `last year` | Photos from those days. Also `today`, `this week`, `last month` and `this year`, in your language or in English |
-| `"green market"` | Photos with those words in them, such as signs, receipts and screenshots |
+| `"green market"` | Photos with those words in them, such as signs, receipts, screenshots and the print on a shirt |
 | `videos`, `screenshots`, `favorites` | Those **Media Types**, by their names in your language or in English |
 | `iPhone 15 Pro` | Photos taken with that camera |
 | `IMG_1234`, `sunset.jpg` | Photos with that file name, with or without its ending. Several names find photos with any of them |

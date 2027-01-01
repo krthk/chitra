@@ -1551,6 +1551,11 @@ private slots:
         QVERIFY(index({"--fetch-thumbnails"}));
         QCOMPARE(asked(), (QStringList{"thumb empty", "thumb face0", "thumb nothing", "thumb text1", "thumb text0"}));
         QVERIFY2(output.contains("Downloaded thumbnails of 4 photos, read the text in 1 and found 1 faces in 2"), output.constData());
+        // Then that in "face0", which doesn't look like it holds any (#993): the downloads didn't wait for it.
+        QVERIFY2(output.contains("\nRead the text in 1 photos"), output.constData());
+        search = chitraCli({"index", "status", "--json"});
+        QVERIFY(search->waitForFinished(15000));
+        QCOMPARE(QJsonDocument::fromJson(search->readAllStandardOutput()).object()["text"][QStringLiteral("others")].toInt(-1), 0);
         QVERIFY2(output.contains("1 could not be downloaded (the first: Download returned no data)"), output.constData());
         // What they show was looked at again too, in the same runs: the cache may drop a thumbnail before the next one.
         QByteArray vectors;
@@ -1718,7 +1723,7 @@ private slots:
                  "    emit(event='progress', stage='text', done=1, total=1)\n"
                  "    emit(event='done', text={'read': 1, 'thumbnail_only': 0})\n"
                  "else:\n"
-                 "    emit(event='done', provider=None, text={'read': 0, 'thumbnail_only': 2})\n");
+                 "    emit(event='done', provider=None, text={'read': 0, 'thumbnail_only': 2, 'others': 1})\n");
         uv.close();
         QVERIFY(uv.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
 
@@ -1749,7 +1754,11 @@ private slots:
             events << (event.value("event").toString() + ' ' + event.value("stage").toString()).trimmed();
         }
         QCOMPARE(events, (QStringList{"done", "start fetch", "gpu_runtime_download", "warning", "start text", "progress text",
-                                      "progress fetch", "fetch_done"}));
+                                      "progress fetch", "done", "fetch_done"}));
+        // After it the text of the other photo is read, without the GPU that didn't do for the fetch.
+        const QByteArray ran = fixtures::readFile(log).trimmed();
+        QCOMPARE(ran.count("build --json-progress"), 3);
+        QVERIFY2(ran.mid(ran.lastIndexOf('\n') + 1).startsWith("run --script build --json-progress --cpu "), ran.constData());
         // The build of "p" counts only that one: "q" is left, and nobody read the whole library again to know.
         QCOMPARE(event["remaining"].toInt(), 1);
         QCOMPARE(fixtures::readFile(log).count("larger"), 1);

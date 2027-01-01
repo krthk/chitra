@@ -26,7 +26,7 @@ FACES = ("1 0 0 0", "0 1 0 0", "0 0 1 0", "1 1 0 0")
 # The counts of a `done` event that say what the build did, and those that say what is left of the photos it read.
 WORK = ("indexed", "sharpened", "failed", "removed", "skipped_no_image", "pending", "text.read", "text.failed",
         "faces.read", "faces.failed", "faces.found")
-LEFT = ("text.skipped", "text.waiting", "text.needs_larger", "text.no_image", "text.thumbnail_only", "faces.waiting",
+LEFT = ("text.skipped", "text.waiting", "text.others", "text.needs_larger", "text.no_image", "text.thumbnail_only", "faces.waiting",
         "faces.needs_larger", "needs_thumbnail")
 
 
@@ -235,6 +235,12 @@ class BatchesTest(WorkerTest):
         self.assertIn(code, (0, 130), lines)
         return code, lines[-1] if code == 0 else None
 
+    def leaving_others(self):
+        """A build of all without its last stage."""
+        real = chitra_index.texts_to_read
+        return mock.patch.object(chitra_index, "texts_to_read",
+                                 lambda *args: real(*args) if args[-1] else iter(()))
+
     def stopped(self, rng: random.Random):
         """A way to stop a build, as Ctrl+C or the app does: as a stage begins, or the first or second time a model is
         given photos in a stage (a batch of them to embed, or one to read the text or faces of). Notes which in
@@ -299,6 +305,7 @@ class BatchesTest(WorkerTest):
         photos = {p.asset_id: p for p in chitra_index.live_photos(index.data / "catalog.db")}
         with contextlib.closing(sqlite3.connect(index.data / "index.db")) as db:
             known, texts, seen = chitra_index.embedded_rows(db), chitra_index.ocr_rows(db), chitra_index.face_rows(db)
+        self.assertEqual(index.contents()["orphans"], (0, 0, 0))
         for rows in (known, texts, seen):
             self.assertLessEqual({asset for _, asset in rows}, photos.keys())
         for rows in (texts, seen):
@@ -338,7 +345,9 @@ class BatchesTest(WorkerTest):
                         self.run_build(batched)
                         self.assertBuiltWhole(index, library)
                         continue
-                    code, all_done = self.run_build(whole)
+                    # Batches leave the photos not chosen for their text to a build of all (#993), which comes at the end.
+                    with self.leaving_others() if mode == "partition" else contextlib.nullcontext():
+                        code, all_done = self.run_build(whole)
                     reference = Index(whole)
                     self.assertBuiltWhole(reference, library)
                     if mode == "partition":
@@ -360,6 +369,9 @@ class BatchesTest(WorkerTest):
                                 self.assertEqual({field(done, f"{stage}provider") for done in dones} - {None},
                                                  {field(all_done, f"{stage}provider")} - {None}, stage)
                         self.assertEqual({done["names"] for done in dones}, {None})
+                        (_, done), (_, all_done) = self.run_build(batched), self.run_build(whole)
+                        self.assertEqual(field(done, "text.read"), field(all_done, "text.read"))
+                        self.assertEqual(index.contents(), reference.contents(), changes)
                     else:
                         for _ in range(rng.randint(1, 4)):
                             named = set(rng.sample(library.names, rng.randint(1, min(5, len(library.names)))))

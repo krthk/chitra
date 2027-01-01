@@ -61,6 +61,14 @@ class CoversTest(WorkerTest):
         self.assertEqual(self.scores(), {"plain": 150, "receipt": 47 - 600, "screenshot": 150 - 600,
                                          "undressed": 106 - 3000, "nearly": 134, "both": 106 - 600 - 3000})
 
+    def test_words_read_in_a_photo_that_does_not_look_like_text_cost_nothing(self):
+        self.add("shirt", "1 0 0 0", "Marathon 2019")
+        self.build()
+        self.assertEqual((self.with_word("marathon"), self.scores()), (["shirt"], {"shirt": 150}))
+        self.index("DELETE FROM meta WHERE key = 'covers'")  # scored again, now that it was read
+        self.build()
+        self.assertEqual(self.scores(), {"shirt": 150})
+
     def test_a_photo_that_icloud_later_calls_a_screenshot_is_scored_again(self):
         self.add("p", "1 0 0 0")
         self.build()

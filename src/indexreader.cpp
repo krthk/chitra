@@ -439,7 +439,10 @@ bool IndexReader::evidenceAround(const QString &description, qint64 row, QString
 bool IndexReader::readText(const QString &source, const QString &id, PhotoText *out) {
     *out = {};
     const QByteArray s = source.toUtf8(), a = id.toUtf8();
-    SqlStatement row(m_db, "SELECT o.state, o.rendition, t.text FROM ocr o LEFT JOIN ocr_text t ON t.rowid = o.id "
+    // skipped: not chosen for a larger image, but read all the same (#993); model says whether that was tried yet.
+    SqlStatement row(m_db, "SELECT CASE WHEN o.state <> 'skipped' THEN o.state WHEN o.model IS NULL THEN 'waiting' "
+                        "WHEN o.rendition IS NULL THEN 'failed' ELSE 'read' END, o.rendition, t.text "
+                        "FROM ocr o LEFT JOIN ocr_text t ON t.rowid = o.id "
                         "WHERE o.source_id = ? AND o.asset_id = ?");
     row.bind(s, a);
     if (row.next()) {

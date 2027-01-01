@@ -1,8 +1,8 @@
 // Keeps the image index up to date by itself (#481): when the app starts, when a sync ends and when
 // previews were prepared, it looks whether photos wait to be indexed, and runs `chitra index`
 // (IndexJob) one bounded step after the other until none do: the photos on this computer, then
-// thumbnails for faces, then larger images for text. No timer: if it can't go on, the next of those
-// moments, or iCloud being there again, tries again.
+// thumbnails for faces, then larger images for text, and last the text of all other photos (#993).
+// No timer: if it can't go on, the next of those moments, or iCloud being there again, tries again.
 
 #pragma once
 
@@ -169,12 +169,14 @@ private:
     bool m_batteryLow = false; // that run is stopped, and the work rests
     bool m_newSpeed = false;  // that run is stopped, to go on at the other one
     bool m_gentle = false;   // its speed: on battery
+    bool m_onCpu = false;    // a step gave up on the GPU: until rest(), the others don't try it again
     bool m_wanted = false;    // by the user: also on a low battery
     bool m_recheck = false;   // whatever was remembered
     bool m_doubted = false;
     bool m_sawImage = false;
     std::function<void()> m_whenAlone;
     bool m_noDownloads = false; // they stopped arriving: not before the next consider()
+    bool m_readsOn = false;     // the last local step got further with the photos read last, and left some
     QString m_lastStep;
     QByteArray m_localDone;     // the fingerprint before the last run over the photos here, once it ended well
     QDeadlineTimer m_facesAgain, m_textAgain; // a step didn't help: not again before

@@ -24,8 +24,8 @@ text in them or by who is in them. This makes it; the app searches it (src/index
     uv run --script chitra_index.py check  (--text TEXT ID... | --serve) [--json]
 
 Nothing runs this unless the user asks. `build` embeds the thumbnails Chitra has already
-cached, reads the text in photos likely to hold some, then finds the faces in all of them, into
-<data>/index.db, a disposable file beside the catalog, which is only ever read.
+cached, reads the text in photos likely to hold some, finds the faces in all of them, then reads
+the text in the rest, into <data>/index.db, a disposable file beside the catalog, which is only ever read.
 The command line, JSON and exit codes are a contract: docs/architecture.md, "Image index".
 
 Imports outside the standard library stay inside the functions that need them, so `status`
@@ -1106,7 +1106,9 @@ def crop_file(cache: Path, crop: str) -> ImageFile:
 # --- the index -------------------------------------------------------------------------------
 
 # Text in photos (#445): what was decided for each photo, and what was read, by ocr.id.
-# state: read, skipped (unlikely to hold text), failed (no readable image) or waiting (to be read).
+# state: read, skipped (unlikely to hold text), failed (no readable image) or waiting (to be read). A skipped one is
+# read too, last and from what is cached (#993): model then says by what, and rendition is NULL if it couldn't be
+# decoded. It stays skipped, as that also says that no larger image is worth a download, and counts in its cover score.
 # rendition: what it was read from: medium, original or thumb. medium_key is the ImageFile.key of the first two.
 # bad_medium: the fingerprints, one a line, of those (originals too) that couldn't be decoded, so that they
 # aren't tried again.
@@ -1272,12 +1274,13 @@ def has_renditions(db: sqlite3.Connection) -> bool:
 Embedded = namedtuple("Embedded", "image_key rendition")
 
 
-def rows_of(db: sqlite3.Connection, table: str, columns: str, only: Set[str]) -> Iterator[tuple]:
-    """The ID and these columns of every photo in the table, or of those named in `only` if there are any."""
+def rows_of(db: sqlite3.Connection, table: str, columns: str, only: Set[str], where: str = "1") -> Iterator[tuple]:
+    """The ID and these columns of every photo in the table that is `where`, or of those of them named in `only` if it
+    names any."""
     if not only:
-        return db.execute(f"SELECT source_id, asset_id, {columns} FROM {table}")
+        return db.execute(f"SELECT source_id, asset_id, {columns} FROM {table} WHERE {where}")
     return db.execute(f"SELECT source_id, asset_id, {columns} FROM {table} WHERE source_id = ? "
-                      "AND asset_id IN (SELECT value FROM json_each(?))", (SOURCE, json.dumps([*only])))
+                      f"AND asset_id IN (SELECT value FROM json_each(?)) AND {where}", (SOURCE, json.dumps([*only])))
 
 
 def embedded_rows(db: sqlite3.Connection, only: Set[str] = frozenset()) -> dict[tuple[str, str], Embedded]:
@@ -1312,17 +1315,17 @@ def count_needs_thumbnail(cache: Path, photos: list[Photo], known: dict[tuple[st
 ReadRow = namedtuple("ReadRow", "id state image_key rule model rendition medium_key bad_medium")
 
 
-def ocr_rows(db: sqlite3.Connection, only: Set[str] = frozenset()) -> dict[tuple[str, str], ReadRow]:
-    return read_rows(db, "ocr", "rule", only)
+def ocr_rows(db: sqlite3.Connection, only: Set[str] = frozenset(), where: str = "1") -> dict[tuple[str, str], ReadRow]:
+    return read_rows(db, "ocr", "rule", only, where)
 
 
 def face_rows(db: sqlite3.Connection, only: Set[str] = frozenset()) -> dict[tuple[str, str], ReadRow]:
     return read_rows(db, "face_photos", "NULL", only)
 
 
-def read_rows(db: sqlite3.Connection, table: str, rule: str, only: Set[str]) -> dict[tuple[str, str], ReadRow]:
+def read_rows(db: sqlite3.Connection, table: str, rule: str, only: Set[str], where: str = "1") -> dict[tuple[str, str], ReadRow]:
     return {(source, asset): ReadRow(*row) for source, asset, *row in
-            rows_of(db, table, f"id, state, image_key, {rule}, model, rendition, medium_key, bad_medium", only)}
+            rows_of(db, table, f"id, state, image_key, {rule}, model, rendition, medium_key, bad_medium", only, where)}
 
 
 def outdated(row: ReadRow, photo: Photo) -> bool:
@@ -1334,6 +1337,11 @@ def undecided(row: ReadRow | None, photo: Photo, rule: str) -> bool:
     """Whether to read it is still to be decided. Text once read stays, whatever a new rule would say. iCloud's
     word that it is a screenshot can come later."""
     return row is None or (row.state != "read" and row.rule != rule) or (row.state == "skipped" and photo.screenshot)
+
+
+def other_unread(row: ReadRow, ocr) -> bool:
+    """Not chosen for its text, which hasn't been read either, or by an older model."""
+    return row.state == "skipped" and row.model != ocr.name
 
 
 def improvable(row: ReadRow) -> bool:
@@ -1393,6 +1401,25 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
         # of all; until then a search doesn't find them either, as it goes by the catalog.
         since = db.execute("SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'newest'").fetchone() if args.photo else None
         photos, newest, later = live_photos_since(args.data_dir / "catalog.db", args.photo, since and since[0])
+        use_gpu = not args.cpu and gpu_problem() is None
+
+        def may_use_gpu() -> bool:
+            """Asked when there is work for it: this may restart the build on the GPU runtime."""
+            nonlocal use_gpu
+            if use_gpu and model.gpu_runtime and GPU_ENV_MARKER not in os.environ:
+                reason = restart_on_gpu_runtime(argv, report)
+                report({"event": "warning", "code": "gpu_runtime", "message": f"{reason}, using the CPU"})
+                use_gpu = False
+            return use_gpu
+
+        def others_left() -> bool:
+            return not (args.photo or args.no_names) and next(texts_to_read(db, ocr, photos, args, False), None) is not None
+
+        # Often they are all there is to do, in one build after another: a restart for them comes before what it would
+        # repeat. Not a download, which can take long and be stopped: what is to leave the index leaves it first.
+        if use_gpu and model.gpu_runtime and GPU_ENV_MARKER not in os.environ and others_left() and gpu_runtime_downloaded():
+            become(argv, GPU_DEPENDENCIES)
+
         known = embedded_rows(db, args.photo)
         texts, seen = ocr_rows(db, args.photo), face_rows(db, args.photo)
         gone = (known.keys() | texts.keys() | seen.keys()) - {p.id for p in photos}
@@ -1427,10 +1454,14 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
         # thumbnail downloaded for its faces is the first image of a photo synced without the window (#650).
         may_embed = not args.photo or model.downloaded(models)
         todo, again, named, skipped = [], [], [], 0
+        # Those that may need a thumbnail once all is embedded: to look at every vector's row again takes long.
+        unsharp = []
         for photo in photos:
             if embedded(row := known.get(photo.id), photo):
                 if args.photo:
                     named.append(photo)
+                if row.rendition != "thumb":
+                    unsharp.append(photo)
                 if may_embed and (path := sharper_image(args.cache_dir, photo, row)):
                     again.append((photo, "thumb", path))
             elif not may_embed:
@@ -1439,6 +1470,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
                 todo.append((photo, "thumb", path))
             elif path := cached_image(args.cache_dir, photo.previews):
                 todo.append((photo, "preview", path))
+                unsharp.append(photo)
             else:
                 skipped += 1
         del known, texts, seen
@@ -1448,17 +1480,6 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
         if not args.photo:
             for name in RETIRED_MODELS:
                 shutil.rmtree(models / name, ignore_errors=True)
-        use_gpu = not args.cpu and gpu_problem() is None
-
-        def may_use_gpu() -> bool:
-            """Asked when there is work for it: this may restart the build on the GPU runtime."""
-            nonlocal use_gpu
-            if use_gpu and model.gpu_runtime and GPU_ENV_MARKER not in os.environ:
-                reason = restart_on_gpu_runtime(argv, report)
-                report({"event": "warning", "code": "gpu_runtime", "message": f"{reason}, using the CPU"})
-                use_gpu = False
-            return use_gpu
-
         done = embed_photos(db, model, models, todo, again, args, may_use_gpu, report)
         done |= {"removed": len(gone), "skipped_no_image": skipped, "pending": len(todo) - done["indexed"]}
         if not args.photo:
@@ -1466,13 +1487,31 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
         elif may_embed and has_ocr(db):  # else a build of all has yet to choose
             # Not only those embedded again just now: a run stopped after that left theirs undecided.
             choose_for_text(db, model, models, named + [photo for photo, *_ in todo], args.photo)
-        done["text"] = read_text(db, ocr, photos, args, may_use_gpu, report)
+        text = read_text(db, ocr, photos, args, may_use_gpu, report, True)
         done["faces"] = read_faces(db, faces, models, photos, args, may_use_gpu, report)
         score_covers(db, model, photos, args.photo)
-        done["needs_thumbnail"] = count_needs_thumbnail(args.cache_dir, photos, embedded_rows(db, args.photo),
-                                                        face_rows(db, args.photo), faces)
+        ids = {photo.asset_id for photo in unsharp}
+        done["needs_thumbnail"] = count_needs_thumbnail(args.cache_dir, unsharp, embedded_rows(db, ids), face_rows(db, ids),
+                                                        faces) if ids else 0
+        # The photos not chosen for their text are read last, as they are most of the photos and few hold any. Not in a build
+        # of some photos, nor with --no-names, which says that more builds follow: a fetch waits for those to end. A
+        # restart for those that came to it just now is due before the naming, or it would lose the summary of that.
+        others = others_left()
+        if others:
+            may_use_gpu()
         # Not in a build of some photos: that comes again and again as larger images are fetched.
         done["names"] = None if args.photo or args.no_names else name_all_faces(db, faces, args, report)
+        if others:
+            # A GPU that failed in this build isn't tried again.
+            failed = bool({done["provider"], text["provider"], done["faces"]["provider"]} - {None, "cuda"})
+            others = read_text(db, ocr, photos, args, (lambda: False) if failed else may_use_gpu, report, False)
+            for key in ("read", "failed", "later", "seconds"):
+                text[key] += others[key]
+            text["provider"] = others["provider"] or text["provider"]
+        rows, more = ocr_rows(db, args.photo), bool(others and others["more"])
+        left = text_known(rows, ocr, [photo for photo in photos if photo.id in rows], args.cache_dir, look=not more)
+        done["text"] = {**text, **{key: left[key] for key in ("skipped", *WAITING, "others", "thumbnail_only")},
+                        "seconds": round(text["seconds"], 1), "more": more}
         report({"event": "done", **done})
 
 
@@ -1515,9 +1554,12 @@ def embed_photos(db: sqlite3.Connection, model, models: Path, new: list[tuple[Ph
                                 for ((_, photo, rendition, _), _), vector in zip(readable, vectors)])
                 db.executemany("UPDATE face_photos SET look = NULL WHERE source_id = ? AND asset_id = ?",
                                [photo.id for (_, photo, *_), _ in readable])
-                # Skipped because of what the preview showed: choose_for_text decides again, by the new vector.
-                db.executemany("DELETE FROM ocr WHERE source_id = ? AND asset_id = ? AND state = 'skipped'",
-                               [photo.id for (kind, photo, *_), _ in readable if kind == "sharpened"])
+                # Skipped because of what the preview showed: choose_for_text decides again, by the new vector. What
+                # was read in one meanwhile stays.
+                sharpened = [photo.id for (kind, photo, *_), _ in readable if kind == "sharpened"]
+                db.executemany("DELETE FROM ocr WHERE source_id = ? AND asset_id = ? AND state = 'skipped' "
+                               "AND rendition IS NULL", sharpened)
+                db.executemany("UPDATE ocr SET rule = '' WHERE source_id = ? AND asset_id = ? AND state = 'skipped'", sharpened)
                 counted = db.executemany("DELETE FROM lacking WHERE source_id = ? AND asset_id = ?",
                                          [photo.id for (_, photo, *_), _ in readable]).rowcount
                 db.execute("UPDATE meta SET value = value - ? WHERE key = 'lacking'", (counted,))
@@ -1554,26 +1596,60 @@ def decoded(load: Callable, items: Iterable[tuple], ahead: int, provider: str) -
             yield item, image.result()
 
 
-def read_text(db: sqlite3.Connection, ocr, photos: list[Photo], args: argparse.Namespace,
-              may_use_gpu: Callable[[], bool], report: Callable[[dict], None]) -> dict:
-    todo, rows = [], ocr_rows(db, args.photo)
-    for photo in photos:
-        row = rows.get(photo.id)
-        if row is None or row.state == "skipped":
-            continue
-        if files := files_to_read(args.cache_dir, photo, row, unread(row, ocr)):
-            todo.append((row, files))
-    del rows
-    todo = todo[:args.limit]
+# How long a build reads photos that weren't chosen for their text: on a slow computer all of them take hours, and what
+# is downloaded or new by then goes first, in the builds that follow.
+OTHERS_SECONDS = 120
 
-    counts, provider, started = Counter(), None, time.monotonic()
-    if todo:
+
+def since_boot() -> float:
+    """Seconds, with those the computer slept: after that a build isn't to go on for as long as it still had."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def others_to_read(db: sqlite3.Connection, ocr, photos: list[Photo]) -> Iterator[tuple[Photo, ReadRow]]:
+    """The photos not chosen for their text in which it is still to be read, if the images that the catalog says are
+    here can be. A thousand at a time: they are most of the photos, and a build gets through a few hundred."""
+    for some in batched(photos, 1000):
+        rows = ocr_rows(db, {photo.asset_id for photo in some}, "state = 'skipped'")
+        for photo in some:
+            row = rows.get(photo.id)
+            if row and other_unread(row, ocr) and (photo.thumbs or photo.larger):
+                yield photo, row
+
+
+def texts_to_read(db: sqlite3.Connection, ocr, photos: list[Photo], args: argparse.Namespace,
+                  chosen: bool) -> Iterator[tuple[ReadRow, list[ImageFile]]]:
+    """Of the photos chosen for their text, or of the others: those to read now, and from what."""
+    if chosen:
+        rows = ocr_rows(db, args.photo, "state <> 'skipped'")
+        to_read = ((photo, row, unread(row, ocr)) for photo in photos if (row := rows.get(photo.id)))
+    else:
+        to_read = ((photo, row, True) for photo, row in others_to_read(db, ocr, photos))
+    for photo, row, again in to_read:
+        if files := files_to_read(args.cache_dir, photo, row, again):
+            yield row, files
+
+
+def read_text(db: sqlite3.Connection, ocr, photos: list[Photo], args: argparse.Namespace,
+              may_use_gpu: Callable[[], bool], report: Callable[[dict], None], chosen: bool) -> dict:
+    """Reads the photos chosen for their text, also again from a better image; or the others, each once, for
+    OTHERS_SECONDS. `more`: that time was over before all were, and another build gets further."""
+    todo, again = islice(texts_to_read(db, ocr, photos, args, chosen), args.limit), 0
+    if chosen:
+        todo = list(todo)
+        total, again = len(todo), sum(not unread(row, ocr) for row, _ in todo)
+    else:  # at most: their files are looked for only as each comes up
+        total = sum(1 for _ in islice(others_to_read(db, ocr, photos), args.limit))
+    counts, provider, started, settled, more = Counter(), None, time.monotonic(), 0, False
+    if total:
         session = Session(ocr.reader, may_use_gpu(), report)
-        report({"event": "start", "stage": "text", "total": len(todo), "again": sum(not unread(row, ocr) for row, _ in todo),
-                "provider": session.provider})
-        started = time.monotonic()
+        report({"event": "start", "stage": "text", "total": total, "again": again, "provider": session.provider})
+        started, until = time.monotonic(), since_boot() + OTHERS_SECONDS
         # Decoding is much quicker than reading, so two at hand are enough.
-        for (row, _), (file, image, bad, damaged) in decoded(partial(first_readable, session.model.load), todo, 2, session.provider):
+        for (row, files), (file, image, bad, damaged) in decoded(partial(first_readable, session.model.load), todo, 2, session.provider):
+            if not chosen and counts and since_boot() >= until:
+                more = settled > 0
+                break
             lines = None
             if file:
                 with suppress(ReadFailed):  # left as it is, for the next build
@@ -1582,25 +1658,27 @@ def read_text(db: sqlite3.Connection, ocr, photos: list[Photo], args: argparse.N
                 if bad:
                     db.execute("UPDATE ocr SET bad_medium = ? WHERE id = ?", ("\n".join(filter(None, [row.bad_medium, *bad])), row.id))
                 if lines is not None:
-                    db.execute("UPDATE ocr SET state = 'read', model = ?, rendition = ?, medium_key = ?, width = ?, "
-                               "height = ? WHERE id = ?",
-                               (ocr.name, file.rendition, file.key, *session.model.size(image), row.id))
+                    db.execute("UPDATE ocr SET state = ?, model = ?, rendition = ?, medium_key = ?, width = ?, "
+                               "height = ? WHERE id = ?", ("read" if chosen else "skipped", ocr.name, file.rendition, file.key,
+                                                           *session.model.size(image), row.id))
                     db.execute("DELETE FROM ocr_text WHERE rowid = ?", (row.id,))
                     db.execute("INSERT INTO ocr_text (rowid, text) VALUES (?, ?)", (row.id, "\n".join(lines)))
                 elif damaged and row.state == "waiting":
                     db.execute("UPDATE ocr SET state = 'failed' WHERE id = ?", (row.id,))
+                elif damaged and not chosen and files[-1].rendition == "thumb":  # else its thumbnail is still to come
+                    db.execute("UPDATE ocr SET model = ? WHERE id = ?", (ocr.name, row.id))
             counts["failed" if lines is None else "read"] += 1
+            settled += damaged or lines is not None  # not tried again, or not from these files
             provider = session.provider
-            report(progress("text", counts.total(), len(todo), started, provider))
-    rows = ocr_rows(db, args.photo)
-    left = text_known(rows, ocr, [photo for photo in photos if photo.id in rows], args.cache_dir)
-    return {"read": counts["read"], "failed": counts["failed"],
-            **{key: left[key] for key in ("skipped", *WAITING, "thumbnail_only")},
-            "provider": provider, "seconds": round(time.monotonic() - started, 1)}
+            report(progress("text", counts.total(), total, started, provider))
+    if counts.total() < total:  # whoever counts on from here, in the next build, goes by the last one
+        report({**progress("text", counts.total(), total, started, provider or session.provider), "last": True})
+    return {"read": counts["read"], "failed": counts["failed"], "later": counts.total() - settled, "provider": provider,
+            "seconds": time.monotonic() - started, "more": more}
 
 
-# Photos not looked at yet; those of them that need something larger than the preview they have; and,
-# not among those waiting, the ones without any image.
+# Photos not looked at yet; those of them that need something larger than the preview they have (of text: only those
+# chosen for it); and, not among those waiting, the ones without any image.
 WAITING = ("waiting", "needs_larger", "no_image")
 FACES_WAITING = WAITING[:2]  # a thumbnail can always be downloaded for a photo (#650)
 
@@ -1620,12 +1698,18 @@ def unread(row: ReadRow, ocr) -> bool:
     return row.state == "waiting" or (row.state == "read" and row.model != ocr.name)
 
 
-def text_known(rows: dict[tuple[str, str], ReadRow], ocr, photos: list[Photo], cache: Path, rule: str | None = None) -> Counter:
-    """How many photos are read, skipped, failed or waiting. With a rule, those to be chosen by it wait too."""
+def text_known(rows: dict[tuple[str, str], ReadRow], ocr, photos: list[Photo], cache: Path, rule: str | None = None,
+               look: bool = True) -> Counter:
+    """How many photos are read, skipped, failed or waiting. With a rule, those to be chosen by it wait too. Skipped
+    are those not chosen whose thumbnail isn't here: they are read when it is, but it isn't worth a download. Others: of
+    those waiting, the ones not chosen: without `look` by what the catalog says is here, as a build counts them that
+    others follow, since they can be most of the library."""
     counts = Counter()
     for photo in photos:
         row = rows.get(photo.id)
-        if rule and undecided(row, photo, rule):
+        if row and row.state == "skipped" and outdated(row, photo):
+            row = None  # the next build decides anew
+        if row is None or (rule and undecided(row, photo, rule)):
             if cached_image(cache, photo.thumbs + photo.previews) or larger_images(cache, photo):
                 counts["waiting"] += 1  # it may hold none, so nothing larger is needed yet
                 continue
@@ -1634,6 +1718,12 @@ def text_known(rows: dict[tuple[str, str], ReadRow], ocr, photos: list[Photo], c
                 continue
         if outdated(row, photo) or unread(row, ocr):
             count_waiting(counts, cache, photo, row)
+        elif other_unread(row, ocr):
+            here = bool(files_to_read(cache, photo, row, True) if look else photo.thumbs or photo.larger)
+            counts["waiting" if here else "skipped"] += 1
+            counts["others"] += here
+        elif row.state == "skipped":
+            counts["read" if row.rendition else "failed"] += 1
         else:
             counts[row.state] += 1
             if improvable(row):
@@ -1681,13 +1771,15 @@ def first_readable(load: Callable, files: list[ImageFile]) -> tuple[ImageFile | 
 
 
 def text_rule(model) -> str:
-    """Changes with anything that decides which photos are read, so that all those not read are looked at again."""
+    """Changes with anything that decides which photos are chosen, so that all those that weren't are looked at again."""
     rule = json.dumps([model.name, model.revision, model.text_prompts, model.text_threshold])
     return hashlib.sha256(rule.encode()).hexdigest()[:12]
 
 
 def choose_for_text(db: sqlite3.Connection, model, models: Path, photos: list[Photo], only: Set[str]) -> None:
-    """Decide for each photo not decided on by this rule whether to read it: skipped, or waiting."""
+    """Decide for each photo not decided on by this rule whether its text is worth a larger image: skipped, or waiting.
+    What was read in it stays either way, until it is read again. One read from a larger image while it was skipped is
+    read: its thumbnail may be all that is left here, and shows less. (By an older model: unread, as any other.)"""
     rule, rows, prompts = text_rule(model), ocr_rows(db, only), None
     new = [p for p in photos if undecided(rows.get(p.id), p, rule)]
     for chunk in batched(new, 1000):
@@ -1706,12 +1798,12 @@ def choose_for_text(db: sqlite3.Connection, model, models: Path, photos: list[Ph
                 old = rows.get(photo.id)
                 if photo.screenshot or scores.get(photo.id, -1) >= model.text_threshold:
                     state = old.state if old and old.state != "skipped" else "waiting"
+                    if old and old.state == "skipped" and old.rendition in ("medium", "original"):
+                        state = "read"
                     if old and old.state == "skipped":  # now it counts as text in its cover score
                         db.execute("UPDATE face_photos SET look = NULL WHERE source_id = ? AND asset_id = ?", photo.id)
                 elif photo.id in scores:
                     state = "skipped"
-                    if old:
-                        db.execute("DELETE FROM ocr WHERE id = ?", (old.id,))
                 else:
                     continue  # not indexed yet, so there is nothing to go by
                 db.execute("INSERT INTO ocr (source_id, asset_id, state, image_key, rule) VALUES (?, ?, ?, ?, ?) "
@@ -1775,11 +1867,12 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
                 elif row and bad:
                     db.execute("UPDATE face_photos SET bad_medium = ? WHERE id = ?", (bad, row.id))
             counts["failed" if found is None else "read"] += 1
+            counts["later"] += found is None and not damaged
             counts["found"] += len(found or ())
             provider = session.provider
             report(progress("faces", counts["read"] + counts["failed"], len(todo), started, provider))
-    left = faces_known(face_rows(db, args.photo), faces, photos, args.cache_dir)
-    return {"read": counts["read"], "failed": counts["failed"], "found": counts["found"],
+    left = faces_known(face_rows(db, args.photo) if todo else rows, faces, photos, args.cache_dir)
+    return {"read": counts["read"], "failed": counts["failed"], "later": counts["later"], "found": counts["found"],
             **{key: left[key] for key in FACES_WAITING}, "provider": provider,
             "seconds": round(time.monotonic() - started, 1)}
 
@@ -2640,7 +2733,7 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
         # What it can run on needs nothing more, or it is there.
         "gpu_runtime_downloaded": not problem and (not model.gpu_runtime or GPU_ENV_MARKER in os.environ
                                                    or gpu_runtime_downloaded()),
-        "text": {key: text[key] for key in ("read", "skipped", "failed", *WAITING, "thumbnail_only", "larger_here")},
+        "text": {key: text[key] for key in ("read", "skipped", "failed", *WAITING, "others", "thumbnail_only", "larger_here")},
         "text_model": ocr.name,
         "faces": {"found": sum(found.get(row.id, 0) for p in photos if current(row := seen.get(p.id), faces, p)),
                   "crops": len(crops), "names_due": unnamed, **{key: looked_at[key] for key in ("read", "failed", *FACES_WAITING)}},
@@ -2736,7 +2829,8 @@ def larger(args: argparse.Namespace, model, ocr, faces) -> list[dict]:
 
 def text(args: argparse.Namespace, model) -> list[dict]:
     """What was read in these photos."""
-    columns = "o.source_id, o.asset_id, o.state, o.rendition, o.width, o.height"
+    state = "CASE WHEN o.state <> 'skipped' THEN o.state WHEN o.model IS NULL THEN 'waiting' WHEN o.rendition IS NULL THEN 'failed' ELSE 'read' END"
+    columns = f"o.source_id, o.asset_id, {state}, o.rendition, o.width, o.height"  # as IndexReader::readText says it
     with closing(open_index(args, model)) as db:
         db.execute("BEGIN")
         need_ocr(db)
@@ -2908,7 +3002,7 @@ def reporter(as_json: bool) -> Callable[[dict], None]:
         kind = event["event"]
         if kind in ("progress", "download"):
             whole = event.get("done", event.get("done_bytes")) == event.get("total", event.get("total_bytes"))
-            if not whole and time.monotonic() - last < (0.5 if as_json else 5):
+            if not whole and not event.get("last") and time.monotonic() - last < (0.5 if as_json else 5):
                 return
             last = time.monotonic()
         if as_json:
@@ -2965,7 +3059,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     command.add_argument("--cpu", action="store_true", help="don't use the GPU")
     command.add_argument("--gentle", action="store_true", help="on battery: use the CPU sparingly; a GPU is used as ever")
     command.add_argument("--no-names", action="store_true",
-                         help="don't name the faces at the end: `name` does, once more photos are looked at")
+                         help="more builds follow: leave out what comes last, which is naming the faces (`name` does that too) and "
+                              "reading the text of photos that don't look like they hold any")
     command.add_argument("--json-progress", dest="json", action="store_true")
     command = commands.add_parser("name", parents=[common], help="name the faces again, if what they are named from "
                                   "changed (a build of all does, a build of some photos doesn't)")

@@ -133,7 +133,7 @@ bool AutoIndexed::sync() {
     backend->refreshNow();
     if (!QTest::qWaitFor([&] { return changed.size() > 1 && backend->syncPhase() == "idle"; }, kWorkerMs))
         return false;
-    return QTest::qWaitFor([&] { return !backend->autoIndex()->isBusy(); }, kWorkerMs);
+    return comesTo([&] { return !backend->autoIndex()->isBusy(); });
 }
 
 } // namespace chitra_test

@@ -373,21 +373,26 @@ void AutoIndex::planned() {
     const int wantText = downloads && m_textAgain.hasExpired() && textRoom() ? text : 0;
     m_softwareBytes = setup ? plan.value(QStringLiteral("download")).toLongLong() : 0;
     m_gpuBytes = setup ? plan.value(QStringLiteral("gpuDownload")).toLongLong() : 0;
-    m_textKnown = !setup && !plan.value(QStringLiteral("local")).toBool();
+    m_textKnown = !setup && (!plan.value(QStringLiteral("local")).toBool() || plan.value(QStringLiteral("onlyLast")).toBool());
     m_photoBytes = !plan.contains(QStringLiteral("faces")) ? -1
         : (faceRoom() > 0 ? double(faces) * indexworker::kThumbnailBytes : 0)
             + (textRoom() ? double(text) * indexworker::kLargerImageBytes : 0);
     m_left = wantFaces + wantText;
     // What arrived while the photos here were looked at is looked at, too. What is left of the same
-    // ones can't be read. Faces are named once, when nothing more is fetched: each fetch step can find more.
+    // ones can't be read. Faces are named once, when nothing more is fetched: each fetch step can find more. The text
+    // of photos not chosen for it comes then too.
     const bool local = plan.value(QStringLiteral("local")).toBool()
-                       && !(plan.value(QStringLiteral("onlyNames")).toBool() && wantFaces + wantText > 0);
+                       && !(plan.value(QStringLiteral("onlyLast")).toBool() && wantFaces + wantText > 0);
     if (setup || (local && m_localDone != m_look.fingerprint)) {
         step(QStringLiteral("local"), 0);
     } else if (wantFaces > 0) {
         step(QStringLiteral("faces"), std::min(wantFaces, faceRoom()));
     } else if (wantText > 0) {
         step(QStringLiteral("text"), std::min(wantText, indexworker::kFetchLimit));
+    } else if (m_readsOn && plan.value(QStringLiteral("others")).toBool()) {
+        // A build reads those for a while only (the worker's OTHERS_SECONDS). If the last one got none further, neither
+        // would this one.
+        step(QStringLiteral("local"), 0);
     } else {
         // Nothing left that can be done now: not asked again until something changes.
         const QString waiting = faces + text == 0 ? QString()
@@ -413,7 +418,7 @@ void AutoIndex::step(const QString &kind, int fetch) {
     m_stepping = true;
     m_powerSeen.invalidate();
     m_gentle = m_look.power != Power::Mains;
-    if (!m_host.job()->startStep(kind, fetch, m_gentle)) {
+    if (!m_host.job()->startStep(kind, fetch, m_gentle, m_onCpu)) {
         waitFor(QStringLiteral("checking"));
         return;
     }
@@ -456,6 +461,7 @@ void AutoIndex::ended(const QString &message, bool failed) {
             consider();
         return;
     }
+    m_onCpu |= job->gaveUpOnGpu();
     const bool batteryLow = std::exchange(m_batteryLow, false);
     const bool newSpeed = std::exchange(m_newSpeed, false);
     if (std::exchange(m_restart, false)) {
@@ -483,9 +489,14 @@ void AutoIndex::ended(const QString &message, bool failed) {
         rest(QStringLiteral("failed"), message);
         return;
     }
-    if (m_lastStep == QLatin1String("local"))
+    if (m_lastStep == QLatin1String("local")) {
+        m_readsOn = job->readsOn(); // a step that fetches leaves those out, and changes nothing about it
         m_localDone = m_look.fingerprint;
-    else if (failed && !job->isNotShareable()) // the connection, not the photos: it did what it could without them
+        // These can follow one another for hours (#993). What was to be considered since is looked at now, also by
+        // downloading again.
+        if (std::exchange(m_again, false))
+            m_noDownloads = false;
+    } else if (failed && !job->isNotShareable()) // the connection, not the photos: it did what it could without them
         m_noDownloads = true;
     else if (job->photosRead() == 0) // iCloud has none, each failed, the cache dropped them unread, or the library's folder can't hold chitra-sync
         (m_lastStep == QLatin1String("faces") ? m_facesAgain : m_textAgain).setRemainingTime(m_host.downloadsAgainMs);
@@ -498,7 +509,7 @@ void AutoIndex::rest(const QString &state, const QString &failure) {
     m_busy = false;
     m_planning = false;
     m_stepping = m_restart = m_batteryLow = m_newSpeed = false;
-    m_wanted = false;
+    m_wanted = m_onCpu = false;
     m_failure = failure;
     setState(state);
     if (std::exchange(m_again, false))

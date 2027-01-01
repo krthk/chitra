@@ -2215,6 +2215,39 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #993: once all else is done, what Start does is read the text in the rest of the photos, which takes longer than new photos do.
+    void theRestOfThePhotosTextIsNotNewPhotos() {
+        UiHarness ui;
+        QVERIFY(ui.init("index-rest", "en", true, seedPeopleCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.people(peopleCounts(), 600);
+        auto *dialog = ui.window->findChild<QObject *>("indexDialog");
+        struct Case {
+            int pending, others;
+            bool newPhotos, rest;
+        };
+        for (const Case &one : {Case{0, 40, false, true}, Case{3, 40, true, true}, Case{3, 0, true, false}}) {
+            worker.status({{"index", "ok"}, {"provider", "cpu"}, {"pending", one.pending},
+                           {"text", QJsonObject{{"waiting", one.others}, {"others", one.others}}}});
+            QVERIFY(QMetaObject::invokeMethod(dialog, "ask", Q_ARG(QString, "faces")));
+            QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), kWorkerMs);
+            auto *sheet = dialog->property("contentItem").value<QQuickItem *>();
+            QTRY_VERIFY_WITH_TIMEOUT(named(sheet, "indexStartButton")->isEnabled(), kWorkerMs);
+            QCOMPARE(bool(named(sheet, "indexSheetWhat")), one.newPhotos);
+            auto *rest = named(sheet, "indexSheetRest");
+            QCOMPARE(bool(rest), one.rest);
+            if (rest)
+                QCOMPARE(rest->property("text").toString(),
+                         QString("Chitra reads the text in the rest of your photos on this computer. This can take hours."));
+            if (!one.newPhotos)
+                ui.snapshot("sheet");
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Whether the round picture on screen is this fixture's face, by its colours at some points.
     static bool showsFace(UiHarness &ui, const QString &person, const QString &fixture) {
         auto *cell = named(ui.root, qPrintable("person_" + person));

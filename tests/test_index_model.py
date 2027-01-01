@@ -86,6 +86,18 @@ for path, (text, height) in json.load(sys.stdin).items():
 """
 
 
+# A word so small on a photo that it isn't chosen for its text: 0.043 of the 0.068 that takes, with either provider.
+ON_A_PHOTO = """
+import sys
+from PIL import Image, ImageDraw, ImageFont
+image = Image.open(sys.argv[1]).convert("RGB")
+size = image.height // 24
+ImageDraw.Draw(image).text((image.width // 12, image.height * 3 // 4), "MARATHON", "white", ImageFont.load_default(size),
+                           stroke_width=size // 12, stroke_fill="black")
+image.thumbnail((480, 480))
+image.save(sys.argv[2], quality=85)
+"""
+
 LOAD_ORIGINAL = """
 import json, os, resource, sys, tempfile
 sys.path.insert(0, sys.argv[1])
@@ -230,17 +242,22 @@ class ModelTest(unittest.TestCase):
                 library.add(name, Path(folder, f"{name}.thumb.jpg").read_bytes())
             for asset in cc0_assets()[:20]:
                 library.add(asset["id"], (ROOT / "fixtures/cc0" / asset["file"]).read_bytes())
+            subprocess.run(["uv", "run", "--isolated", "--no-project", "--with", "pillow==13.0.0", "python", "-c", ON_A_PHOTO,
+                            ROOT / "fixtures/cc0/085-kingfisher-perch.jpg", f"{folder}/runner.jpg"], check=True)
+            library.add("runner", Path(folder, "runner.jpg").read_bytes())
             words = {name: re.findall(r"\w+", text) for name, text in PAGES.items()}
             for rendition in ("thumb", "medium"):
                 done = self.worker(library, "build", "--json-progress", *flags)[-1]["text"]
                 self.assertEqual((done["provider"], done["failed"], done["waiting"]), ("cpu" if flags else "cuda", 0, 0))
-                self.assertGreater(done["read"] if rendition == "medium" else done["skipped"], 2)
+                # First every photo, those that don't look like text last; then only the pages that have a larger image now.
+                self.assertEqual((done["read"], done["skipped"]), (len(PAGES) + (21 if rendition == "thumb" else 0), 0))
+                self.assertEqual(rows(library, "SELECT state FROM ocr WHERE asset_id = 'runner'"), [("skipped",)])  # not chosen
                 for page, [read] in ((name, self.worker(library, "text", "--json", name)[0]) for name in PAGES):
                     with self.subTest(page=page, rendition=rendition):
                         print(f"{done['provider']}  {page} from its {rendition}: {read['text']!r}")
                         self.assertEqual(read["rendition"], rendition)
                         self.assertEqual(re.findall(r"\w+", read["text"]), words[page])
-                for query, page in {"total harbour": "receipt", '"lease agreement"': "letter", "rivoli": "sign"}.items():
+                for query, page in {"total harbour": "receipt", '"lease agreement"': "letter", "rivoli": "sign", "marathon": "runner"}.items():
                     with self.subTest(query=query, rendition=rendition):
                         match = " AND ".join([query] if query.startswith('"') else [f'"{word}"*' for word in query.split()])
                         self.assertEqual(rows(library, "SELECT o.asset_id FROM ocr_text JOIN ocr o ON o.id = ocr_text.rowid "

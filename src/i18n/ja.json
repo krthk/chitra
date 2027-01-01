@@ -296,6 +296,7 @@
   "Chitra menu": "Chitra メニュー",
   "Chitra needs this person’s face picture from iCloud. It arrives as your library syncs.": "この人物の顔写真をiCloudから取得する必要があります。ライブラリの同期中に届きます。",
   "Chitra needs two-factor authentication. Turn it on for your Apple Account, then sign in again.": "Chitraには2ファクタ認証が必要です。Apple Accountで有効にしてから、もう一度サインインしてください。",
+  "Chitra reads the text in the rest of your photos on this computer. This can take hours.": "このコンピュータにある残りの写真の文字を読み取ります。数時間かかることがあります。",
   "Chitra will stop syncing on this computer. Your photos stay in iCloud and on your other devices.": "このコンピュータでの同期が停止します。写真はiCloudと他のデバイスに残ります。",
   "Choose Export Folder": "書き出し先フォルダを選択",
   "Choose a location on this computer.": "このコンピュータ上の場所を選んでください。",

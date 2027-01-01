@@ -537,6 +537,18 @@ class CliSyncTests(WorkCase):
         self.assertEqual(self.journal("server"), [])
         self.assertEqual(self.indexed(), {self.a, self.b})
 
+    def test_it_goes_on_until_the_text_of_every_photo_is_read(self) -> None:
+        """#993: with one build after the other, each reading one of those that don't look like they hold text."""
+        self.index_waits()
+        with contextlib.closing(sqlite3.connect(self.data / "index.db")) as db, db:  # as from before all were read
+            db.execute("UPDATE ocr SET model = NULL, rendition = NULL WHERE state = 'skipped'")
+        self.synced(ago=RECENT)
+        run = self.run_cli("index-after-close", "--after-sync", "0", CHITRA_SEARCH_INDEX="local", OTHERS_SECONDS="0", ASKED=str(self.root / "asked"))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        with contextlib.closing(sqlite3.connect(self.data / "index.db")) as db:
+            self.assertEqual(db.execute("SELECT model FROM ocr WHERE state = 'skipped'").fetchall(), [("fake-ocr",)] * 2)
+        self.assertEqual(sum(line.startswith("build") for line in (self.root / "asked").read_text().splitlines()), 2)
+
     def test_after_a_sync_that_fails_it_indexes_nothing(self) -> None:
         self.index_waits()
         self.hold_sync.write_text("changes")

@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import pty
+import re
 import signal
 import sqlite3
 import subprocess
@@ -818,9 +819,29 @@ class CliIndexTest(unittest.TestCase):
         old, secret, best = json.loads(run.stdout)["assets"]
         self.assertEqual((old["ocr"], old["ocr_state"], old["ocr_read_from"]), ("GREEN MARKET\nTotal 30.66", "read", "thumb"))
         self.assertEqual(secret, {"id": "secret", "found": False})
-        self.assertEqual((best["ocr"], best["ocr_state"]), (None, "skipped"))
+        self.assertEqual((best["ocr"], best["ocr_state"], best["ocr_read_from"]), ("", "read", "thumb"))  # not chosen, but read
         self.assertNotIn("ocr", json.loads(self.run_cli("info", "old", "--json").stdout)["assets"][0])
         self.assertIn("  ocr: GREEN MARKET Total 30.66", self.run_cli("info", "old", "--ocr").stdout)
+
+    def test_info_says_whether_the_text_was_read_not_whether_it_was_likely(self):
+        self.library.add("shirt", b"1 0 0 0\nMarathon 2019")
+        self.build()
+
+        def info(change: str = "") -> tuple:
+            if change:
+                db = sqlite3.connect(self.library.data / "index.db")
+                with db:
+                    db.executescript(change)
+                db.close()
+            [photo] = json.loads(self.run_cli("info", "shirt", "--ocr", "--json").stdout)["assets"]
+            return photo["ocr"], photo["ocr_state"], photo["ocr_read_from"]
+
+        self.assertEqual(info(), ("Marathon 2019", "read", "thumb"))
+        here = "(SELECT id FROM ocr WHERE asset_id = 'shirt')"
+        # Its thumbnail couldn't be decoded; and not tried yet, as in an index from before all were read.
+        self.assertEqual(info(f"DELETE FROM ocr_text WHERE rowid = {here}; UPDATE ocr SET rendition = NULL WHERE id = {here};"),
+                         (None, "failed", None))
+        self.assertEqual(info(f"UPDATE ocr SET model = NULL WHERE id = {here};"), (None, "waiting", None))
 
     def test_text_in_a_photo_cannot_control_the_terminal(self):
         self.add_receipts()
@@ -834,9 +855,166 @@ class CliIndexTest(unittest.TestCase):
         self.library.add("shot", b"1 0 0 0\nhello", media_kinds=1 << 7)
         run = self.run_cli("index")
         self.assertIn("Reading the text in 1 photos on the GPU", run.stdout)
-        self.assertIn("Read the text in 1 photos", run.stdout)
-        self.assertIn("Text:      read in 1 (1 from a thumbnail only), 0 waiting to be read (0 of them for a larger image), 0 without an image, 7 unlikely to hold any",
+        self.assertIn("Reading the text in 7 photos on the GPU", run.stdout.partition("Looking for faces")[2])  # the others, last
+        self.assertIn("Read the text in 8 photos", run.stdout)
+        self.assertIn("Text:      read in 8 (1 could be read better from a larger image), 0 waiting to be read (0 of them for a larger image), "
+                      "0 without an image, 0 without a thumbnail yet, 0 unreadable",
                       self.run_cli("index", "status").stdout)
+
+    def builds(self, *args: str) -> tuple[list[str], subprocess.CompletedProcess]:
+        """`chitra index` where a build reads one photo that doesn't look like it holds text, and each build it started."""
+        (asked := self.root / "asked").unlink(missing_ok=True)
+        run = self.run_cli("index", *args, OTHERS_SECONDS="0", ASKED=str(asked))
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        return [line for line in asked.read_text().splitlines() if line.startswith("build")], run
+
+    def waiting(self) -> int:
+        return json.loads(self.run_cli("index", "status", "--json").stdout)["text"]["others"]
+
+    def test_the_command_builds_until_no_text_is_left_to_read(self):
+        self.library.add("shot", b"1 0 0 0\nhello", media_kinds=1 << 7)
+        for args, count in ((["--once"], 1), (["--limit", "3"], 1), (["--limit", "100"], 1)):  # the app's, and who sets a limit
+            with self.subTest(args):
+                before = self.waiting()
+                builds, run = self.builds(*args)
+                self.assertEqual(len(builds), count)
+                self.assertIn("are waiting to be read", run.stdout)
+                self.assertGreater(self.waiting(), 0)
+        left = self.waiting()
+        builds, run = self.builds("--gentle")
+        self.assertEqual((len(builds), self.waiting()), (left, 0))
+        self.assertTrue(all("--gentle" in build for build in builds), builds)
+        self.assertEqual(run.stdout.count("Reading the text in"), 2)  # that of the first, and of those that follow
+        self.assertEqual([line for line in run.stdout.splitlines() if line.startswith("Read the text in")],
+                         ["Read the text in 1 photos in 0 s", f"Read the text in {left - 1} photos in 0 s"])
+        self.assertNotIn("waiting to be read", run.stdout.splitlines()[-1])
+
+    def test_a_fetch_goes_before_the_text_of_other_photos(self):
+        builds, run = self.builds("--fetch", "--json")  # offline: nothing comes, and those here are read all the same
+        self.assertEqual(["--no-names" in build for build in builds], [True] + [False] * (len(builds) - 1))
+        done = [event for line in run.stdout.splitlines() if (event := json.loads(line))["event"] == "done"]
+        self.assertEqual([event["text"]["read"] for event in done], [0] + [1] * (len(builds) - 1))
+        self.assertEqual((len(builds) - 1, self.waiting()), (done[0]["text"]["others"], 0))
+        self.assertEqual(json.loads(run.stdout.splitlines()[-1])["event"], "fetch_done")
+        self.library.add("new", b"1 0 0 0\nhello")
+        self.assertEqual((len(self.builds("--no-names")[0]), self.waiting()), (1, 1))  # whoever asks for that builds again
+
+    def test_json_has_the_end_of_each_build(self):
+        builds, run = self.builds("--json")
+        done = [event for line in run.stdout.splitlines() if (event := json.loads(line))["event"] == "done"]
+        self.assertEqual([event["text"]["others"] for event in done], list(range(len(builds) - 1, -1, -1)))
+        self.assertEqual(([event["text"]["more"] for event in done][-2:], json.loads(run.stdout.splitlines()[-1])), ([True, False], done[-1]))
+
+    def test_a_build_that_read_none_of_those_left_is_the_last(self):
+        done = {"event": "done", "provider": None, "removed": 0, "text": {"read": 0, "waiting": 5, "others": 5, "more": False}}
+        run = self.run_cli("index", CHITRA_INDEX_WORKER=self.fake_worker(json.dumps(done), 0))  # else it never ends
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("5 are waiting to be read", run.stdout)
+
+    def test_a_gpu_that_failed_is_left_alone_for_the_rest_of_the_run(self):
+        for args in ([], ["--fetch"]):
+            with self.subTest(args):
+                (self.library.data / "index.db").unlink(missing_ok=True)
+                self.library.sql("UPDATE assets SET media_kinds = 128 WHERE asset_id = 'weak'")  # so the first build of a fetch reads, too
+                (asked := self.root / "asked").unlink(missing_ok=True)
+                run = self.run_cli("index", *args, OTHERS_SECONDS="0", ASKED=str(asked), GPU_FAILS="1")
+                self.assertEqual((run.returncode, run.stderr, self.waiting()), (0, "", 0))
+                self.assertIn("The GPU failed, using the CPU from here on", run.stdout)
+                builds = ["--cpu" in line for line in asked.read_text().splitlines() if line.startswith("build")]
+                self.assertEqual(builds, [False] + [True] * (len(builds) - 1))
+                self.assertGreater(len(builds), 2)
+
+    def test_the_summary_is_of_all_the_builds(self):
+        self.library.sql("UPDATE assets SET capture_epoch_ms = 5")
+        self.library.add("torn", b"1 0 0 0\ndamaged", capture_epoch_ms=3)  # neither the first that is read nor the last
+        self.library.add("last", b"1 0 0 0\nhello", capture_epoch_ms=1)
+        builds, run = self.builds()
+        self.assertGreater(len(builds), 3)
+        self.assertEqual(run.stdout.count("The text in 1 could not be read"), 1, run.stdout)
+        self.assertIn(", 1 unreadable", self.run_cli("index", "status").stdout)
+
+        def done(more: bool, text: dict, faces: dict, removed: int) -> dict:
+            return {"event": "done", "provider": None, "removed": removed, "faces": {"read": 0, "found": 0, "failed": 0, "later": 0, "provider": None} | faces,
+                    "text": {"read": 1, "failed": 0, "later": 0, "seconds": 2, "provider": "cpu", "waiting": 9, "others": 9, "more": more} | text}
+        lines = [
+            done(True, {}, {}, 0),
+            done(True, {"failed": 2, "later": 2}, {"read": 2, "found": 5, "failed": 2, "later": 1, "seconds": 3, "provider": "cpu"}, 1),
+            done(True, {"failed": 2, "later": 1}, {"failed": 1, "later": 1, "provider": "cpu"}, 2),
+            done(False, {"provider": None, "read": 0, "waiting": 0, "others": 0}, {"read": 1, "found": 1, "provider": "cpu"}, 0)]
+        run = self.run_cli("index", CHITRA_INDEX_WORKER=self.worker_saying(lines))
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual(run.stdout.splitlines()[3:],  # after the first build's three
+                         ["Nothing new to index; removed 3", "Read the text in 2 photos in 6 s", "The text in 1 could not be read",
+                          "Found 6 faces in 3 photos in 3 s", "1 could not be looked at for faces"])
+
+        # A build that fails or is stopped doesn't take with it what those before it did.
+        stopped = {"error": {"code": "cancelled", "message": "stopped"}}
+        for error, code, said in (({"error": {"code": "internal", "message": "broken"}}, 1, "broken"), (stopped, 130, "")):
+            with self.subTest(error=error):
+                run = self.run_cli("index", CHITRA_INDEX_WORKER=self.worker_saying([*lines[:3], error]))
+                self.assertEqual(run.returncode, code)
+                self.assertIn(said, run.stderr)
+                self.assertEqual(run.stdout.splitlines()[3:],
+                                 ["Nothing new to index; removed 3", "Read the text in 2 photos in 4 s", "The text in 2 could not be read",
+                                  "9 are waiting to be read", "Found 5 faces in 2 photos in 3 s", "2 could not be looked at for faces"])
+        self.assertEqual(run.stdout.count("read next"), 1)  # by the first build, which they did follow
+
+    def worker_saying(self, lines: list[dict]) -> str:
+        """A worker whose first run prints the first of `lines`, and so on; it exits as the real one does."""
+        script, at = self.root / "builds.py", self.root / "at"
+        at.unlink(missing_ok=True)
+        script.write_text("import json, pathlib, sys\n"
+                          f"lines, at = {lines!r}, pathlib.Path({str(at)!r})\n"
+                          "n = int(at.read_text()) if at.exists() else 0\n"
+                          "at.write_text(str(n + 1))\n"
+                          "print(json.dumps(lines[n]))\n"
+                          "sys.exit({'cancelled': 130}.get(lines[n].get('error', {}).get('code'), 1 if 'error' in lines[n] else 0))\n")
+        return command(sys.executable, script)
+
+    def test_a_limited_fetch_reads_other_text_in_one_more_build(self):
+        self.library.add("shot", b"1 0 0 0\nhello", media_kinds=1 << 7)
+        self.builds("--no-names")
+        for flag in ("--once", "--no-names"):
+            self.assertEqual(len(self.builds("--fetch", "--limit", "2", flag)[0]), 1)
+        left = self.waiting()
+        builds, run = self.builds("--fetch", "--limit", "2")
+        self.assertEqual(["--no-names" in build for build in builds], [True, False])
+        self.assertTrue(all("--limit 2" in build for build in builds), builds)
+        self.assertEqual(self.waiting(), left - 1)  # a slice: one
+        self.assertIn(f"{left - 1} are waiting to be read", run.stdout)
+        # Where the limit cut short what comes first, they wait for a later run.
+        for name in ("new1", "new2", "new3"):  # videos: nothing in them but what they show
+            self.library.add(name, b"1 0 0 0", media_kinds=1)
+        self.assertEqual([len(self.builds("--fetch", "--limit", "2")[0]) for _ in range(2)], [1, 2])
+        for name in ("shot2", "shot3"):
+            self.library.add(name, b"1 0 0 0\nhello", media_kinds=1 << 7)
+        self.builds("--no-names")
+        for again in ("UPDATE ocr SET state = 'waiting' WHERE state = 'read'", "DELETE FROM face_photos"):
+            with self.subTest(again), contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
+                with db:
+                    self.assertGreater(db.execute(again).rowcount, 2)
+                self.assertEqual(len(self.builds("--fetch", "--limit", "2")[0]), 1)
+                self.builds("--no-names")
+
+    def test_what_is_left_after_the_fetch_is_not_said_to_come_after_it(self):
+        left = {"read": 1, "failed": 0, "later": 0, "seconds": 1, "provider": "cpu", "waiting": 5, "others": 5, "more": False}
+        done = {"event": "done", "provider": None, "removed": 0, "text": left}
+        run = self.run_cli("index", "--fetch", CHITRA_INDEX_WORKER=self.worker_saying(
+            [done, {"event": "done", "named": 0}, done]))  # the build, the names, the build after the downloads
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual([line for line in run.stdout.splitlines() if line.startswith("5 ")],
+                         ["5 more are read after the downloads", "5 are waiting to be read"])
+
+    def test_a_build_says_when_the_rest_of_the_text_is_read(self):
+        rest = r"^\d+ (?:more )?are (?:waiting|read) .*$"
+        self.assertEqual(re.findall(rest, self.builds("--limit", "100")[1].stdout, re.M), [f"{self.waiting()} are waiting to be read"])
+        left = self.waiting()
+        self.assertEqual(re.findall(rest, self.builds("--fetch", "--once")[1].stdout, re.M), [f"{left} are waiting to be read"])
+        self.assertEqual(re.findall(rest, self.builds("--fetch")[1].stdout, re.M), [f"{left} more are read after the downloads"])
+        (self.library.data / "index.db").unlink()
+        run = self.builds()[1]
+        self.assertEqual(re.findall(rest, run.stdout, re.M), [f"{left} more are read next; Ctrl+C keeps what is done"])
+        self.assertLess(run.stdout.index("read next"), run.stdout.rindex("Reading the text in"))
 
     def test_fetch_is_offered_only_when_it_could_help(self):
         self.assertNotIn("--fetch", self.run_cli("index").stdout)

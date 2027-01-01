@@ -212,7 +212,7 @@ this computer**. The app does [the same by itself](#getting-search-ready) while 
 
 | Command | What it does |
 |---|---|
-| `chitra index` | Indexes the photos that aren't yet, newest first, drops hidden and deleted ones, then [reads text](#search-by-the-text-in-photos) and [finds faces](#search-by-who-is-in-photos). Run it again after new photos arrive. `--limit <n>` stops each of the three after that many, `--cpu` leaves the GPU alone |
+| `chitra index` | Indexes the photos that aren't yet, newest first, drops hidden and deleted ones, then [reads text](#search-by-the-text-in-photos) and [finds faces](#search-by-who-is-in-photos). Run it again after new photos arrive. It ends when all is read; `--limit <n>` stops each step after that many, and reads photos that don't look like they hold text for two minutes at most. `--cpu` leaves the GPU alone |
 | `chitra index --fetch` | The same, then downloads [screen-size images of photos with text](#search-by-the-text-in-photos), a few MB each, at most 500 in one run (`--fetch-limit <n>`, up to 5,000) |
 | `chitra index --fetch-thumbnails` | The same, then downloads thumbnails for [faces](#search-by-who-is-in-photos) and sharper search embeddings, about 100 kB each (10,000 are about 1 GB), at most 5,000 in one run (`--fetch-limit <n>`, up to 100,000) |
 | `chitra index status` | Shows how many are indexed and left, how many will be indexed again now that their thumbnail is here, how many had their text read, how many faces were found, how many wait for a larger image and which command gets it, and whether it would use the GPU or the CPU |
@@ -262,14 +262,14 @@ takes about 1.7 kB per photo.
 With `--json`, a search with `--text`, `--like`, `--ocr` or `--person` says its `"order"`: `"content"` is best match
 first (with `--ocr` alone the best text match, with `--person` alone the surest face), `"date"` is by date. With `--text`
 or `--like` each photo has its `score`;
-`chitra index --json` prints one JSON object per line as it goes. `chitra index` exits with
+`chitra index --json` prints one JSON object per line as it goes, with a `done` for every two minutes of reading the photos that don't look like they hold text. `chitra index` exits with
 0 when done (also when `--fetch` could download nothing), 1 when it can't start, 130 when stopped, and otherwise with
 [the worker's code](../arch/image-index.md#image-index-435-445).
 
 ### Search by the text in photos
 
-`chitra index` also reads the text in screenshots, receipts, signs and documents, so `search`
-can find them by it:
+`chitra index` also reads the text in your photos: screenshots, receipts, signs and documents, and the
+words on a shirt or a shop front. So `search` can find them by it:
 
 ```console
 $ chitra search --ocr "boarding gate"
@@ -289,11 +289,12 @@ $ chitra info AbC123 --ocr
 - **Best text match first** (FTS5 `bm25()` relevance, ties newest first; `--oldest` for chronological order, or in the order of `--text`, `--like` or `--person`). All filters work.
   Each photo comes with the text around the match (`ocr` in the JSON), and `chitra info <id>
   --ocr` prints all of it (`ocr`, `ocr_state`, `ocr_read_from`).
-- **Not every photo is read**: only screenshots and photos that look like they hold text. A few
-  words in the background of an ordinary photo are often missed.
+- **Every photo is read**, once its thumbnail is on this computer. Screenshots and photos that look like they hold
+  text come first, all others last, after the faces: that can take hours without a GPU, and everything else is ready before.
+  Stop it when you like, the next run goes on from there. Small or faint words in an ordinary photo are often missed.
 - **Small print needs the medium size.** Chitra reads the medium-sized image if you have opened
   the photo (or a cached original), and its thumbnail otherwise, where letters lower than about
-  a hundredth of the picture blur. After you open more photos, `chitra index` reads those again.
+  a hundredth of the picture blur. After you open more photos that look like they hold text, `chitra index` reads those again.
 - **`chitra index --fetch` gets the medium sizes for you**: first for photos that seem to hold text but
   have only a small preview here, so none of it could be read, then for those read from a thumbnail, each
   newest first. They go into Chitra's cache like photos
