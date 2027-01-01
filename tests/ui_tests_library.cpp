@@ -4145,6 +4145,60 @@ serve(auth_resume=resume)
         QTRY_VERIFY(inViewport(named(ui.root, "userAlbum_1"), ui.root));
         QTRY_VERIFY(inViewport(named(ui.root, "sharedAlbum_0"), ui.root));
 
+        // #458: Tab goes from row to row, Return opens one, and the photos get the keyboard.
+        auto *photos = named(ui.root, "gridArea");
+        named(ui.root, "navAll")->forceActiveFocus(Qt::TabFocusReason);
+        QStringList stops;
+        for (int i = 0; i < 30 && !ui.window->activeFocusItem()->objectName().startsWith("sharedAlbum_"); ++i) {
+            stops << ui.window->activeFocusItem()->objectName();
+            pressKey(ui.window, Qt::Key_Tab);
+        }
+        stops << ui.window->activeFocusItem()->objectName();
+        const QStringList rows{"navAll", "navFavorites", "navRecent", "navMap", "userAlbum_0", "userAlbum_1", "sharedAlbum_0"};
+        QCOMPARE(stops.filter(QRegularExpression("^(nav|userAlbum|sharedAlbum)")), rows);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->activeAlbumId(), QString("sh-hike"));
+        QVERIFY(photos->hasActiveFocus());
+        named(ui.root, "userAlbum_1")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->activeAlbumId(), QString("alb-kyoto"));
+        QVERIFY(photos->hasActiveFocus());
+        named(ui.root, "navFavorites")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->activeView(), QString("favorites"));
+        named(ui.root, "navMap")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        named(ui.root, "navAll")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        // A folder folds in place and keeps the keyboard.
+        named(ui.root, "userAlbum_0")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 1);
+        QVERIFY(named(ui.root, "userAlbum_0")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 2);
+        // An album's menu opens from its row, and Escape goes back there.
+        auto *menu = ui.window->findChild<QObject *>("albumContextMenu");
+        for (const auto &key : {QKeyCombination(Qt::Key_Menu), Qt::SHIFT | Qt::Key_F10}) {
+            QTRY_VERIFY(named(ui.root, "userAlbum_1"));
+            named(ui.root, "userAlbum_1")->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, key.key(), key.keyboardModifiers());
+            QTRY_VERIFY(menu->property("opened").toBool());
+            QCOMPARE(menu->property("albumId").toString(), QString("alb-kyoto"));
+            QTRY_VERIFY(named(ui.root, "contextMenuItem_exportAlbum")->hasActiveFocus());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!menu->property("visible").toBool());
+            QTRY_VERIFY(named(ui.root, "userAlbum_1")->hasActiveFocus());
+        }
+        // The focused row goes, here with its folder: the photos get the keyboard.
+        ui.backend->toggleAlbumFolder("folder-travel");
+        QTRY_VERIFY(photos->hasActiveFocus());
+        ui.backend->toggleAlbumFolder("folder-travel");
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 2);
+        settle(ui.window);
+
         // Click folder row -> collapses child album; click again -> expands
         click(ui.window, named(ui.root, "userAlbum_0"));
         QTRY_COMPARE(ui.backend->userAlbums().size(), 1);
@@ -5727,7 +5781,13 @@ serve(auth_resume=lambda msg: auth(apple_id=''),
     void widenedSidebarGivesWayToInfo() {
         QFETCH(QString, language);
         UiHarness ui;
-        QVERIFY(ui.init("sidebar-info-" + language, language, false, seedMultiYearCatalog));
+        const auto seed = [](const QString &data, const QString &root) {
+            return seedMultiYearCatalog(data, root)
+                && execCatalog(data, "INSERT INTO albums (source_id, album_id, kind, title) "
+                                     "VALUES ('icloud', 'long', 'album', 'Autumn in the mountains with the whole family');"
+                                     "INSERT INTO album_assets (source_id, album_id, asset_id) SELECT source_id, 'long', asset_id FROM assets;");
+        };
+        QVERIFY(ui.init("sidebar-info-" + language, language, false, seed));
         ui.backend->setSidebarWidth(360);
         auto *sidebar = named(ui.root, "sidebar");
         auto *area = named(ui.root, "gridArea");
@@ -5747,10 +5807,21 @@ serve(auth_resume=lambda msg: auth(apple_id=''),
             QTRY_COMPARE(sidebar->width(), width == 720 ? 220.0 : 180.0);
             settle(ui.window);
             QVERIFY(area->property("scrubberWidth").toInt() > 0);
-            // The buttons of the bar keep clear of its end.
-            auto *bar = named(ui.root, "gridBar");
-            const QRectF info = sceneRect(named(ui.root, "gridInfoButton"));
-            QVERIFY(sceneRect(bar).adjusted(15, 0, -15, 0).contains(info));
+            // The search and the buttons of the bar keep clear of its end, whatever the title (#947).
+            const QRectF bar = sceneRect(named(ui.root, "gridBar")).adjusted(15, 0, -15, 0);
+            const auto barFits = [&] {
+                return bar.contains(sceneRect(named(ui.root, "gridInfoButton"))) && bar.contains(sceneRect(named(ui.root, "searchBox")));
+            };
+            QVERIFY(barFits());
+            ui.backend->openAlbum("icloud", "long");
+            QTRY_COMPARE(named(ui.root, "viewHeading")->property("text").toString(), ui.backend->activeAlbumTitle());
+            settle(ui.window);
+            QVERIFY(barFits());
+            QVERIFY(named(ui.root, "viewHeading")->width() >= 48);
+            QVERIFY(ui.snapshot(QString::number(width) + "-album"));
+            ui.backend->setView("all");
+            QTRY_VERIFY(area->property("scrubberWidth").toInt() > 0);
+            settle(ui.window);
             QVERIFY2(tilesFit(), qPrintable(QStringLiteral("%1 wide in %2").arg(area->width()).arg(width)));
             QVERIFY(ui.snapshot(QString::number(width)));
             // Neither the slider following its limit nor a key at the limit saves the narrower width.

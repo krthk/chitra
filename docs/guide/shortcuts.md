@@ -51,6 +51,7 @@ between fit and full detail.
 | `Alt+←` / `Alt+→`, mouse back/forward buttons | Go back or forward, as in a browser: to the photo you opened Places from, the grid position you jumped away from, the album you left |
 | `I` | Show or hide photo info (hold to peek) |
 | `S` | Show or hide the sidebar |
+| `Tab` / `Shift+Tab`, `Enter` in the sidebar | Move between its rows and open one; `Menu` or `Shift+F10` opens an album’s menu |
 | `Shift+L` | Switch between both libraries, the Personal Library and the Shared Library (with an iCloud Shared Library) |
 | `Shift+S` | Slideshow from the current photo, in the view's order (`Esc` ends, `←` `→` step, `Space` pauses) |
 | `D` | Diagnostics and cache usage |

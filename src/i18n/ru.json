@@ -903,6 +903,7 @@
   },
   "Move around": "Перемещение",
   "Move between photos": "Переход между фото",
+  "Move between sidebar rows, or open one": "Переход между строками боковой панели или открытие одной из них",
   "Move this burst of %Ln photos to Recently Deleted?": {
     "one": "Переместить эту серию из %Ln фото в «Недавно удалённые»?",
     "few": "Переместить эту серию из %Ln фото в «Недавно удалённые»?",

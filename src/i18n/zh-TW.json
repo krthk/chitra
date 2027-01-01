@@ -621,6 +621,7 @@
   },
   "Move around": "瀏覽",
   "Move between photos": "在照片之間移動",
+  "Move between sidebar rows, or open one": "在側邊欄各列之間移動或開啟一列",
   "Move this burst of %Ln photos to Recently Deleted?": {
     "other": "要將這組 %Ln 張照片的連拍移至「最近刪除」嗎？"
   },

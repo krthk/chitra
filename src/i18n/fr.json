@@ -809,6 +809,7 @@
   },
   "Move around": "Se déplacer",
   "Move between photos": "Passer d’une photo à l’autre",
+  "Move between sidebar rows, or open one": "Passer d’une ligne de la barre latérale à l’autre ou en ouvrir une",
   "Move this burst of %Ln photos to Recently Deleted?": {
     "one": "Déplacer cette rafale de %Ln photo vers Supprimées récemment ?",
     "many": "Déplacer cette rafale de %Ln de photos vers Supprimées récemment ?",

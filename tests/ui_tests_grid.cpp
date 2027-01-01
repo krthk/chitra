@@ -1518,6 +1518,8 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
     // A step to the count that fits by itself keeps the zoom as it is, which must not leave the columns
     // that a width change holds.
     void zoomStepWhileTheWidthChangesIsMade() {
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
         UiHarness ui;
         QVERIFY(ui.init("step-in-hold", "en", false, seedMultiYearCatalog));
         auto *area = named(ui.root, "gridArea");
@@ -1545,6 +1547,8 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
     // A view without the timeline (photos of one month) is wider. Opening it, or leaving it, lays its
     // photos out in the right columns at once: they stretch only while the pane itself is resized.
     void openingAOneMonthAlbumLaysOutOnce() {
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
         UiHarness ui;
         const auto seed = [](const QString &data, const QString &root) {
             return seedMultiYearCatalog(data, root)

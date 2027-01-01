@@ -621,6 +621,7 @@
   },
   "Move around": "移動",
   "Move between photos": "写真の間を移動",
+  "Move between sidebar rows, or open one": "サイドバーの行を移動／開く",
   "Move this burst of %Ln photos to Recently Deleted?": {
     "other": "写真 %Ln 枚のこのバーストを「最近削除した項目」に移動しますか？"
   },

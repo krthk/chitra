@@ -353,6 +353,28 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!menu->property("opened").toBool());
         QTRY_VERIFY(button->hasActiveFocus());
+        // So does Space held until it repeats.
+        QTest::keyPress(ui.window, Qt::Key_Space);
+        QKeyEvent repeat(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "), true);
+        QCoreApplication::sendEvent(ui.window, &repeat);
+        QTest::keyRelease(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "contextMenuItem_appPreferences")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("opened").toBool());
+        QTRY_VERIFY(button->hasActiveFocus());
+        // A click on the button while it has the focus is still a mouse open (#813).
+        click(ui.window, button);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        settle(ui.window);
+        QVERIFY(!named(ui.root, "contextMenuItem_appPreferences")->hasActiveFocus());
+        click(ui.window, named(ui.root, "contextMenuItem_appPreferences"));
+        auto *opened = ui.window->findChild<QObject *>("preferencesDialog");
+        QTRY_VERIFY(opened->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!opened->property("visible").toBool());
+        QTRY_VERIFY(!button->hasActiveFocus());
+        button->forceActiveFocus(Qt::TabFocusReason);
         click(ui.window, button);
         QTRY_VERIFY(menu->property("opened").toBool());
         click(ui.window, button);
@@ -2453,7 +2475,7 @@ serve(auth_resume=resume, sync_start=sync_start)
         settle(ui.window);
         const QList<QPair<QString, QStringList>> expected = {
             {"move", {"← / → / ↑ / ↓ / H / J / K / L", "PgUp / PgDn", "Home / End", "g g / G", "[ / ]", "Ctrl+G", "Alt+← / Alt+→"}},
-            {"views", {"1 / 2 / 3 / 4", "+ / - / 0 / Ctrl+= / Ctrl+- / Ctrl+0", "Ctrl+wheel / pinch", "P", "+ / - / 0", "T", "S", "I"}},
+            {"views", {"1 / 2 / 3 / 4", "+ / - / 0 / Ctrl+= / Ctrl+- / Ctrl+0", "Ctrl+wheel / pinch", "P", "+ / - / 0", "T", "S", "Tab / Enter", "I"}},
             {"select", {"X", "Shift+X", "Ctrl+A", "Shift+Click", "Ctrl+Click", "Esc"}},
             {"photos", {"Enter / Space", "Ctrl+C", "Ctrl+S", "Ctrl+Shift+S", "Ctrl+O", "Menu / Shift+F10"}},
             {"viewer", {"← / →", "← / → / ↑ / ↓ / H / J / K / L", "+ / - / 0 / 1", "Space", "← / →", ", / .", "Shift+Space / Hold", "M", "Shift+S", "Esc"}},
