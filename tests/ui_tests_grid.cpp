@@ -12,6 +12,27 @@
 #include <QSemaphore>
 #include <QQuickImageProvider>
 
+// seedMultiYearCatalog's months, green, but March 2019 has 600 photos on 20 days: red ones, and "big-400" blue.
+static bool seedBigMonthCatalog(const QString &dataDir, const QString &rootDir) {
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    const QDir root(rootDir);
+    const QString green = root.filePath("green.png"), red = root.filePath("red.png"), blue = root.filePath("blue.png");
+    if (!addICloudSource(db) || !saveSolidPng(green, QColor("#208050")) || !saveSolidPng(red, QColor("#d02040"))
+        || !saveSolidPng(blue, QColor("#2040d0")))
+        return false;
+    QVector<chitra::LightAsset> assets;
+    QHash<QString, QString> files;
+    for (QDate month(2018, 1, 15); month <= QDate(2026, 12, 15); month = month.addMonths(1)) {
+        if (month != QDate(2019, 3, 15))
+            addMonth(assets, files, month, 6, green);
+    }
+    for (int i = 0; i < 600; ++i) {
+        assets.push_back(photo(QStringLiteral("big-%1").arg(i), QDate(2019, 3, 25).addDays(-(i / 30)), i));
+        files.insert(assets.last().assetId, i == 400 ? blue : red);
+    }
+    return fixtures::seedAssets(db, "icloud", assets, files);
+}
+
 // F0.8c fixture: 4 iCloud photos from Nov 2026 (green cached thumbnails) and 4 from
 // Jun 2015 (blue cached thumbnails), with a tiny thumbnail cap in settings.ini. The cap
 // is applied here, before the window exists, so 2015's thumbnails are already gone
@@ -3342,6 +3363,145 @@ serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
         QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
         QVERIFY(waitIdle());
         QCOMPARE(ui.backend->gridGranularity(), QString("months"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #357: a zoom that crosses into Months or Years puts the date's card where the photo was, and zooming back
+    // into that month returns to the photo, at its height, not to the month's first row. Zooming
+    // into another month shows its start under the pointer.
+    void zoomCrossingsKeepThePlace_data() {
+        QTest::addColumn<QString>("mode");
+        QTest::addColumn<bool>("pinch");
+        QTest::addColumn<bool>("viaYears");
+        QTest::newRow("days-wheel") << QString("days") << false << false;
+        QTest::newRow("days-wheel-years") << QString("days") << false << true;
+        QTest::newRow("all-pinch") << QString("all") << true << false;
+        QTest::newRow("all-pinch-years") << QString("all") << true << true;
+    }
+    void zoomCrossingsKeepThePlace() {
+        QFETCH(QString, mode);
+        QFETCH(bool, pinch);
+        QFETCH(bool, viaYears);
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QVERIFY(ui.init(QStringLiteral("zoom-crossing-") + QTest::currentDataTag(), "en", false, seedBigMonthCatalog));
+        ui.backend->setGridGranularity(mode);
+        mode == "all" ? ui.backend->setAllTileZoom(0.15) : ui.backend->setDaysTileZoom(0.15); // the densest
+        auto *area = named(ui.root, "gridArea");
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(area && grid);
+        const auto waitIdle = [&] {
+            QTRY_VERIFY(!area->property("zoomBusy").toBool());
+            settle(ui.window);
+        };
+        waitIdle();
+
+        // The blue photo, well into March 2019's 600, in the middle of the view.
+        const QString key = "icloud|big-400";
+        const chitra::PhotoRowModel *model = ui.backend->rowModel();
+        QTRY_VERIFY(model->indexForKey(key) > 0);
+        QVERIFY(QMetaObject::invokeMethod(grid, "positionViewAtIndex", Q_ARG(int, model->rowForAssetIndex(model->indexForKey(key))),
+                                          Q_ARG(int, 1))); // ListView.Center
+        settle(ui.window);
+        ui.verifyTileRenderedColor(key, isBluePixel, "the photo, blue");
+        const auto tileCenter = [&] {
+            auto *tile = ui.visibleTile(key);
+            return tile ? tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2)) : QPointF(-1e6, -1e6);
+        };
+        const QPointF at = tileCenter();
+        const auto zoomAt = [&](const QPointF &pos, int dir) {
+            const QString before = ui.backend->gridGranularity();
+            for (int i = 0; i < 8 && ui.backend->gridGranularity() == before; ++i) {
+                if (pinch)
+                    touchpadPinch(ui.window, pos, QList<qreal>(dir > 0 ? 6 : 7, dir * 0.04)); // no further than the crossing
+                else
+                    ctrlWheel(ui.window, pos, dir);
+            }
+            QVERIFY(ui.backend->gridGranularity() != before);
+            waitIdle();
+        };
+        const auto cardSpans = [&](const QString &name, qreal sceneY) {
+            auto *card = named(ui.root, name);
+            const QRectF rect = card ? card->mapRectToScene(card->boundingRect()) : QRectF();
+            return sceneY >= rect.top() && sceneY <= rect.bottom();
+        };
+
+        // Out and straight back.
+        zoomAt(at, -1);
+        QCOMPARE(ui.backend->gridGranularity(), QString("months"));
+        QVERIFY(cardSpans("monthCard_2019_3", at.y()));
+        QCOMPARE(area->property("activeMonth").toInt(), 3);
+        if (viaYears) {
+            zoomAt(at, -1);
+            QCOMPARE(ui.backend->gridGranularity(), QString("years"));
+            QVERIFY(cardSpans("yearCard_2019", at.y()));
+            zoomAt(at, 1);
+            QCOMPARE(ui.backend->gridGranularity(), QString("months"));
+            QVERIFY(cardSpans("monthCard_2019_3", at.y()));
+        }
+        zoomAt(at, 1);
+        QCOMPARE(ui.backend->gridGranularity(), mode);
+        QVERIFY2(QLineF(tileCenter(), at).length() < 2,
+                 qPrintable(QString("the photo went from y=%1 to y=%2").arg(at.y()).arg(tileCenter().y())));
+        ui.verifyTileRenderedColor(key, isBluePixel, "the photo, blue, again");
+
+        // Out, the cards scrolled, and in on the month's card where it is now.
+        zoomAt(at, -1);
+        auto *cards = named(ui.root, "monthsList");
+        QVERIFY(cards);
+        waylandWheel(ui.window, cards, 1);
+        QTRY_VERIFY(!cards->property("moving").toBool());
+        auto *march = named(ui.root, "monthCard_2019_3");
+        QVERIFY(march && inViewport(march, cards));
+        zoomAt(march->mapToScene(QPointF(march->width() / 2, march->height() / 2)), 1);
+        QVERIFY2(QLineF(tileCenter(), at).length() < 2, "the photo is not back after the cards scrolled");
+
+        // Out, and into the month beside or above it: its first photos, at the pointer.
+        zoomAt(at, -1);
+        auto *april = named(ui.root, "monthCard_2019_4");
+        QVERIFY(april && inViewport(april, named(ui.root, "monthsList"))); // new cards: the last ones went
+        const QPointF there = april->mapToScene(QPointF(april->width() / 2, april->height() / 2));
+        QVERIFY(QLineF(there, at).length() > 20);
+        zoomAt(there, 1);
+        QCOMPARE(ui.backend->gridGranularity(), mode);
+        auto *first = ui.visibleTile("icloud|2019-04-0");
+        QVERIFY(first);
+        QVERIFY(qAbs(first->mapToScene(QPointF(0, first->height() / 2)).y() - there.y()) <= first->height() + 42);
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2019-04-0"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The same by keyboard, which has no pointer: the focused photo is what stays (#357).
+    void keyboardZoomReturnsToTheFocusedPhoto() {
+        UiHarness ui;
+        QVERIFY(ui.init("zoom-crossing-keys", "en", false, seedBigMonthCatalog));
+        ui.backend->setDaysTileZoom(0.15);
+        auto *area = named(ui.root, "gridArea");
+        QVERIFY(area);
+        QTRY_VERIFY(!area->property("zoomBusy").toBool());
+        const QString key = "icloud|big-400";
+        const int index = ui.backend->rowModel()->indexForKey(key);
+        QVERIFY(index > 0);
+        ui.backend->setFocusedIndex(index - 1);
+        pressKey(ui.window, Qt::Key_Right); // brings it into view
+        QTRY_VERIFY(ui.visibleTile(key));
+        settle(ui.window);
+        const qreal y = ui.visibleTile(key)->mapToScene(QPointF()).y();
+        for (const char *view : {"months", "years"}) {
+            pressChar(ui.window, '-');
+            QTRY_COMPARE(ui.backend->gridGranularity(), QString(view));
+            QTRY_VERIFY(!area->property("zoomBusy").toBool());
+        }
+        for (const char *view : {"months", "days"}) {
+            pressChar(ui.window, '+');
+            QTRY_COMPARE(ui.backend->gridGranularity(), QString(view));
+            QTRY_VERIFY(!area->property("zoomBusy").toBool());
+        }
+        QTRY_VERIFY(ui.visibleTile(key));
+        QVERIFY(qAbs(ui.visibleTile(key)->mapToScene(QPointF()).y() - y) < 2);
+        QCOMPARE(ui.backend->focusedIndex(), index);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

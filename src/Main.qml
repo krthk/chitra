@@ -2685,8 +2685,10 @@ ApplicationWindow {
                                 target: backend
                                 function onGridGranularityChanged() {
                                     const g = backend.gridGranularity
-                                    if (g === "days" || g === "all")
+                                    if (g === "days" || g === "all") {
                                         gridArea.lastGridMode = g
+                                        gridArea.zoomedOutFrom = null
+                                    }
                                 }
                             }
                             // A press into the photos, noticed over them without taking it from them (win.photosPressing):
@@ -3055,21 +3057,56 @@ ApplicationWindow {
                                 zoomSettleAnim.start()
                             }
 
-                            // Changes the view and shows the same date in it.
-                            function setGranularityAt(granularity, year, month) {
+                            // Changes the view and shows the same date in it: at the height `y` of the view, or at its top
+                            // without one. `from`, if given, is the zoomedOutFrom to return to instead.
+                            function setGranularityAt(granularity, year, month, y, from) {
                                 backend.gridGranularity = granularity
                                 if (year <= 0)
                                     return
                                 if (granularity === "days" || granularity === "all") {
-                                    Qt.callLater(() => month > 0 ? gridArea.jumpGridToYearMonth(year, month, "") : gridArea.jumpGridToYear(year))
+                                    Qt.callLater(() => {
+                                        if (from && gridArea.returnToPhoto(from))
+                                            return
+                                        if (month > 0)
+                                            gridArea.jumpGridToMonthAt(year, month, "", y)
+                                        else
+                                            gridArea.jumpGridToYear(year)
+                                    })
                                     return
                                 }
                                 Qt.callLater(() => {
-                                    if (granularity === "months" && month > 0)
-                                        win.activeCompressedView?.scrollToYearMonth(year, month)
-                                    else
-                                        win.activeCompressedView?.scrollToYear(year)
+                                    const view = win.activeCompressedView
+                                    if (!view)
+                                        return
+                                    view.scrollToDateAt(year, month, y === undefined ? y : y - gridViewportClip.y)
+                                    const left = gridArea.zoomedOutFrom
+                                    if (left)
+                                        left.cardsY = left.year === year && left.month === month ? view.shownList().contentY : NaN
                                 })
+                            }
+
+                            // The photo a zoom out to Months left, with its month and its place on screen, until the photos
+                            // are back: zooming into that month again returns to it (#357). `cardsY` is where the cards landed.
+                            property var zoomedOutFrom: null
+
+                            // The pointer and the cards are where that zoom left them. It is then undone whatever card the
+                            // pointer is over: the month's own can be in another column.
+                            function restsWhereZoomedOut(anchor) {
+                                const from = zoomedOutFrom
+                                const list = win.activeCompressedView?.shownList()
+                                return Boolean(from && list && anchor.pointer && from.anchor.pointer && Math.abs(list.contentY - from.cardsY) < 1
+                                               && Math.hypot(anchor.originX - from.anchor.originX, anchor.originY - from.anchor.originY) < 16)
+                            }
+
+                            // False if the photo is no longer there.
+                            function returnToPhoto(from) {
+                                const model = backend.rowModel
+                                const asset = model.assetAt(from.anchor.asset).compositeKey === from.key ? from.anchor.asset : model.indexForKey(from.key)
+                                if (asset < 0)
+                                    return false
+                                const anchor = Object.assign({}, from.anchor, { asset: asset, focused: -1 })
+                                jumpGridToRow(() => model.rowForAssetIndex(asset), () => updateActiveMonth(), () => restoreFocalAnchor(anchor, false))
+                                return true
                             }
 
                             function switchGranularitySmooth(nextGranularity, anchor, animate) {
@@ -3081,16 +3118,31 @@ ApplicationWindow {
                                     return
                                 const order = ["years", "months", "days", "all"]
                                 const dir = order.indexOf(nextGranularity) > order.indexOf(backend.gridGranularity) ? 1 : -1
-                                const targetYear = (anchor && anchor.year > 0) ? anchor.year : activeYear
-                                const targetMonth = (anchor && anchor.month > 0) ? anchor.month : activeMonth
+                                let targetYear = (anchor && anchor.year > 0) ? anchor.year : activeYear
+                                let targetMonth = (anchor && anchor.month > 0) ? anchor.month : activeMonth
                                 const ox = (anchor && anchor.originX >= 0) ? anchor.originX : width * 0.5
                                 const oy = (anchor && anchor.originY >= 0) ? anchor.originY : height * 0.4
+                                let from = zoomedOutFrom
+                                const key = !isCompressedView && anchor && anchor.asset >= 0
+                                    ? backend.rowModel.assetAt(anchor.asset).compositeKey : undefined
+                                if (from) {
+                                    const rests = restsWhereZoomedOut(anchor)
+                                    if (rests)
+                                        targetYear = from.year
+                                    // A year's card has no month of its own.
+                                    if (rests || (backend.gridGranularity === "years" && targetYear === from.year))
+                                        targetMonth = from.month
+                                    if (targetYear !== from.year || targetMonth !== from.month)
+                                        from = null
+                                }
                                 resetDetent()
                                 gridWheelHandler.stop()
                                 gridList.cancelFlick()
                                 if (win.activeCompressedView)
                                     win.activeCompressedView.stopScroll()
-                                setGranularityAt(nextGranularity, targetYear, targetMonth)
+                                setGranularityAt(nextGranularity, targetYear, targetMonth, anchor && !anchor.atTop ? oy : undefined, from)
+                                if (key) // after the change, which can reset the photos
+                                    zoomedOutFrom = { anchor: anchor, key: key, year: targetYear, month: targetMonth, cardsY: NaN }
                                 if (animate !== false)
                                     animateVisualSettle(dir > 0 ? 0.90 : 1.12, ox, oy, 210, true)
                                 wakeZoomHud()
@@ -3125,7 +3177,7 @@ ApplicationWindow {
                                         ? view.focalDateAt(vp.x, vp.y)
                                         : ({ year: activeYear, month: activeMonth })
                                     return {
-                                        atTop: false, asset: -1, header: false, focused: -1,
+                                        atTop: !vp, asset: -1, header: false, focused: -1, pointer: vp !== null,
                                         year: d.year > 0 ? d.year : activeYear,
                                         month: d.month > 0 ? d.month : activeMonth,
                                         screenY: cy, originX: cx, originY: cy
@@ -3228,7 +3280,7 @@ ApplicationWindow {
                                 }
                                 const clampedY = Math.max(0, Math.min(gridList.height, screenY))
                                 return {
-                                    atTop: false, asset: asset, header: onHeader,
+                                    atTop: false, asset: asset, header: onHeader, pointer: hasPointer,
                                     focused: hasPointer ? -1 : visibleFocusedIndex(),
                                     year: y, month: m,
                                     screenY: clampedY, pointerY: pointerY, rowFrac: rowFrac,
@@ -3387,6 +3439,7 @@ ApplicationWindow {
                             Connections {
                                 target: backend.rowModel
                                 function onModelReset() { // another view's photos
+                                    gridArea.zoomedOutFrom = null
                                     gridArea.dropCover()
                                     Qt.callLater(gridArea.runInterruptedChanges)
                                 }
@@ -4082,8 +4135,8 @@ ApplicationWindow {
                                     gridWheelHandler.setPosition(item.y + offset)
                             }
 
-                            // Puts a row at the top, now and once rows have been laid out, unless a newer navigation owns the position by then.
-                            function jumpGridToRow(findRow, noteDate) {
+                            // Puts a row at the top, or where `placeRow` does, now and once rows have been laid out, unless a newer navigation owns the position by then.
+                            function jumpGridToRow(findRow, noteDate, placeRow = row => gridList.positionViewAtIndex(row, ListView.Beginning)) {
                                 settleColumns(-1, false)
                                 const generation = ++jumpGeneration
                                 gridWheelHandler.stop()
@@ -4096,7 +4149,7 @@ ApplicationWindow {
                                 jumpRow = row
                                 const place = () => {
                                     if (row < gridList.count)
-                                        gridList.positionViewAtIndex(row, ListView.Beginning)
+                                        placeRow(row)
                                     noteDate(row)
                                     viewportPrioTimer.restart()
                                 }
@@ -4110,10 +4163,20 @@ ApplicationWindow {
                             }
 
                             function jumpGridToYearMonth(year, month, label) {
+                                jumpGridToMonthAt(year, month, label, undefined)
+                            }
+
+                            // With its first row at the height `y` of gridArea, or at the top without one.
+                            function jumpGridToMonthAt(year, month, label, y) {
                                 jumpGridToRow(() => backend.jumpToYearMonth(year, month), row => {
                                     activeYear = year
                                     activeMonth = month
                                     activeMonthLabel = label !== "" ? label : backend.rowModel.monthLabelForRow(row)
+                                }, row => {
+                                    gridList.positionViewAtIndex(row, ListView.Beginning)
+                                    const item = y === undefined ? null : gridList.itemAtIndex(row)
+                                    if (item)
+                                        gridWheelHandler.setPosition(item.y + item.height * 0.5 - (y - listOriginY))
                                 })
                             }
 

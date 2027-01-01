@@ -333,6 +333,16 @@ inline void waylandWheel(QQuickWindow *window, QQuickItem *item, int notches, in
     QCoreApplication::sendEvent(window, &event);
 }
 
+// A mouse wheel notch with Ctrl held, at a place in the window.
+inline void ctrlWheel(QQuickWindow *window, const QPointF &scenePos, int notches) {
+    QWheelEvent event(scenePos, window->mapToGlobal(scenePos), QPoint(0, 15 * notches), QPoint(0, 120 * notches),
+                      Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false, Qt::MouseEventNotSynthesized,
+                      waylandSeatDevice());
+    event.setTimestamp(QTest::lastMouseTimestamp += 10);
+    InputClock::tick(10);
+    QCoreApplication::sendEvent(window, &event);
+}
+
 // A two-finger touchpad scroll as Qt Wayland delivers it: ScrollUpdate events (no
 // ScrollBegin) whose angleDelta is 12 x the unrounded pixel distance and whose pixelDelta
 // is rounded, then ScrollEnd. libinput sends them about every 8 ms; pass gapMs to let frames

@@ -14,7 +14,7 @@ opens Chitra's sign-in.
 
 - A date-grouped grid with **Years**, **Months**, **Days** and **All Photos** views
   (`1`–`4`). Resize tiles with `Ctrl`+wheel or a trackpad pinch; zooming out past the
-  densest tiles steps into Months and Years.
+  densest tiles steps into Months and Years, and zooming back in returns to the photo you left.
 - **Covers** that are worth showing: the pictures for years, months, days, places and map tiles are chosen by how good
   a cover they make, and cropped around the faces in them. Receipts, screenshots and blurry photos come last, and
   places prefer a photo that shows the place. A country has another cover than its states, if there is a good one. Mark a photo as a favorite to make it the likely cover. New photos are

@@ -136,6 +136,22 @@ Item {
         }
     }
 
+    // Shows a date with the middle of its card at the height `y`, as far as the list goes, or at the
+    // top without one.
+    function scrollToDateAt(year, month, y) {
+        if (granularity === "months" && month > 0)
+            scrollToYearMonth(year, month)
+        else
+            scrollToYear(year)
+        const list = shownList()
+        if (y === undefined || !list)
+            return
+        const row = rowWith(list.rows, card => card.year === year && (granularity === "years" || card.month === month))
+        const item = row >= 0 ? list.itemAtIndex(row) : null
+        if (item)
+            list.wheel.setPosition(item.y + item.height / 2 - (y - list.y))
+    }
+
     // A ListView returns to its top when it gets a new model array, and every catalog change
     // makes one. Put the row at the top of the viewport back where it was, in the same step, so
     // neither a frame nor the rail shows the newest date. Not for another view's rows, which
