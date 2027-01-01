@@ -40,7 +40,7 @@ ALLOWED_QML_LITERALS = frozenset({
     "Natural Earth · GeoNames",
 })
 
-# Only translation calls extracted by englishCatalogListsEveryString() in chitra_tests_settings.cpp.
+# The calls whose text check_sources() looks for in en.json.
 TRANSLATION_CALLS = frozenset({"qsTr", "tr"})
 # Non-display helper/key functions whose string arguments are never user-facing UI text.
 NON_UI_ARG_CALLS = frozenset({
@@ -558,9 +558,74 @@ def check_wording(i18n_dir: Path) -> list[str]:
     return [f"en.json: {key!r}: {why}" for key in english for rule, why in HOUSE_RULES if rule.search(key)]
 
 
+# What matters in C++, QML and JavaScript to find a translation call: comments and strings are skipped whole.
+CODE_TOKEN_RE = re.compile(
+    r'''(?P<skip>//[^\n]*|/\*.*?\*/|\bR"(?P<raw>[^\s()\\]*)\(.*?\)(?P=raw)"|\b\d[\w']*|\s+)'''
+    r'''|(?P<text>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(?P<word>\w+)|(?P<mark>.)''',
+    re.DOTALL,
+)
+
+
+def translated_sources(source: str) -> list[tuple[str | None, bool, int]]:
+    """Every qsTr()/tr() call: its text (None when it isn't just a literal), whether it passes a count, and its line."""
+    tokens = [(m.lastgroup, m.group(), m.start()) for m in CODE_TOKEN_RE.finditer(source) if m.lastgroup != "skip"]
+    found: list[tuple[str | None, bool, int]] = []
+    for i in range(len(tokens) - 1):
+        if tokens[i][0] != "word" or tokens[i][1] not in TRANSLATION_CALLS or tokens[i + 1][1] != "(":
+            continue
+        line = source.count("\n", 0, tokens[i][2]) + 1
+        j = i + 2
+        parts: list[str] = []
+        # The compiler joins literals that follow each other.
+        while j < len(tokens) and tokens[j][0] == "text":
+            parts.append(_unescape_qml_literal(tokens[j][1]))
+            j += 1
+        if j < len(tokens) and tokens[j][1] not in (",", ")"):
+            parts = []  # an expression goes on after the literal: "Known" + label
+        depth = commas = 0
+        while j < len(tokens) and not (depth == 0 and tokens[j][1] in ")]}"):
+            kind, value, _ = tokens[j]
+            if kind == "mark":
+                depth += (value in "([{") - (value in ")]}")
+                commas += value == "," and depth == 0
+            j += 1
+        found.append(("".join(parts) if parts else None, commas >= 2, line))
+    return found
+
+
+def check_sources(src_dir: Path) -> list[str]:
+    """Compare what the code translates with en.json, in both directions."""
+    english = _load_catalog_json(src_dir / "i18n/en.json")
+    problems: list[str] = []
+    used: set[str] = set()
+    for path in sorted(p for p in src_dir.iterdir() if p.suffix in (".qml", ".js", ".cpp", ".h")):
+        for text, counted, line in translated_sources(path.read_text(encoding="utf-8")):
+            where = f"{path.name}:{line}"
+            if text is None:
+                problems.append(f"{where}: qsTr()/tr() needs a literal, or the text can’t be found for translation")
+                continue
+            used.add(text)
+            value = english.get(text)
+            if value is None:
+                problems.append(f"{where}: missing from en.json: {text!r}")
+            elif counted and not (isinstance(value, dict) and set(value) == {"one", "other"} and value["other"] == text):
+                problems.append(f"{where}: counted, so en.json needs its one and other forms: {text!r}")
+            elif not counted and isinstance(value, dict):
+                problems.append(f"{where}: has plural forms in en.json, but passes no count: {text!r}")
+            elif not counted and value != text:
+                problems.append(f"en.json: {text!r}: should be itself")
+    problems += [f"en.json: no source translates it: {key!r}" for key in english if key not in used]
+    return problems
+
+
 def check_repo(root: Path = ROOT) -> list[str]:
     problems = check_qml_literals(root / "src")
     problems += check_catalogs(root / "src/i18n", root / "share/chitra.desktop")
+    try:
+        _load_catalog_json(root / "src/i18n/en.json")
+    except (OSError, ValueError):
+        return problems  # reported above, and what follows reads it
+    problems += check_sources(root / "src")
     problems += check_wording(root / "src/i18n")
     return problems
 
@@ -606,7 +671,7 @@ def missing_by_language(i18n_dir: Path) -> dict[str, list[str]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("check", help="Validate QML literals, catalog completeness, key order, placeholders, and desktop entry")
+    sub.add_parser("check", help="Validate QML literals, the code's strings, catalog completeness, key order, placeholders, and desktop entry")
     sub.add_parser("fmt", help="Sort top-level keys alphabetically across all src/i18n/*.json catalogs")
     sub.add_parser("missing", help="Print keys in en.json missing from other catalogs")
     args = parser.parse_args(argv)

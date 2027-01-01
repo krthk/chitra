@@ -1,7 +1,7 @@
 # The checks that are too slow or too broad for every PR or master push, run against
 # master once a night: the full theme/language/RTL matrix with the 25k fixture, the 300k
-# sync harness, and cumulative performance drift against the perf anchor. Not a merge
-# gate; a failure here is a bug to fix, not a run to retry.
+# sync harness, the Arch package, and cumulative performance drift against the perf anchor.
+# Not a merge gate; a failure here is a bug to fix, not a run to retry.
 name: Nightly QA
 
 on:
@@ -140,7 +140,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Trust the checkout for git
+      - &trust_the_checkout_for_git
+        name: Trust the checkout for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Restore compiler cache
@@ -175,6 +176,33 @@ jobs:
         run: su tester -c './bin/qa ${{ matrix.check }}'
 
       - *preserve_qa_evidence
+
+  # What a release publishes, built from a source archive as a user's makepkg does.
+  nightly-package:
+    name: Nightly (Arch package)
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: archlinux:base
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *fetch_ci_environment_definition
+      - *restore_pinned_packages
+      - *install_pinned_arch_snapshot
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - *trust_the_checkout_for_git
+      - *create_non_root_test_user
+
+      - name: Build, test and install the Arch package
+        run: packaging/build_arch_package.sh tester "$GITHUB_REPOSITORY"
 
   # Compare master against its perf anchor once a night; past +10% cumulative drift,
   # open or update the perf-debt issue listing Perf-Accepted reasons since the anchor.

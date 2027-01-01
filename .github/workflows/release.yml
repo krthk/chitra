@@ -36,7 +36,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # `git archive` below runs as root, after the tree is handed to the builder.
+      # `git archive` (build_arch_package.sh) runs as root, after the tree is handed to the builder.
       - name: Trust the checkout for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
@@ -87,7 +87,6 @@ jobs:
       - name: Stage release artifacts
         env:
           VERSION: ${{ steps.meta.outputs.version }}
-          REPO: ${{ github.repository }}
         run: |
           STAGE="dist/chitra-${VERSION}-arch-x86_64"
           mkdir -p "$STAGE" dist
@@ -157,39 +156,14 @@ jobs:
           test -x "$tar_test/prefix/share/chitra/index/chitra_index.py"
           rm -rf "$tar_test"
 
-          # Create source tarball + stamped Arch PKGBUILD for AUR / omarchy-pkgs.
-          git archive --format=tar.gz --prefix="chitra-${VERSION}/" -o "dist/chitra-${VERSION}-src.tar.gz" HEAD
-          SRC_SHA=$(sha256sum "dist/chitra-${VERSION}-src.tar.gz" | awk '{print $1}')
-          sed -e "s|@VERSION@|${VERSION}|g" \
-              -e "s|@REPO@|${REPO}|g" \
-              -e "s|@SHA256@|${SRC_SHA}|g" \
-              packaging/PKGBUILD.in > dist/PKGBUILD
-
-      # makepkg uses the source archive next to the PKGBUILD instead of downloading it.
-      # Outside the checkout, so check() sees a tree without a repository, as users do.
+      # The nightly run builds it the same way.
       - name: Build, test and install the Arch package
+        run: packaging/build_arch_package.sh builder "$GITHUB_REPOSITORY"
+
+      - name: List the checksums
         env:
           VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          dir=$(su builder -c 'mktemp -d')
-          cp dist/PKGBUILD "$dir/"
-          cp "dist/chitra-${VERSION}-src.tar.gz" "$dir/chitra-${VERSION}.tar.gz"
-          su builder -c "cd '$dir' && makepkg"
-          cp "$dir/chitra-${VERSION}-"*.pkg.tar.zst dist/
-          pacman -U --noconfirm "$dir/chitra-${VERSION}-"*.pkg.tar.zst
-          chitra --version | grep -qF "chitra ${VERSION}"
-          chitra-sync --version | grep -qF "chitra-sync ${VERSION}"
-          chitra probe --help >/dev/null
-          test -f /usr/share/omarchy/icons/papercraft/chitra.svg.tpl
-          test -f /usr/share/omarchy/icons/arcade/chitra.svg.tpl
-          # AUR helpers resolve dependencies from .SRCINFO, so it may only list what the package needs.
-          srcinfo=$(su builder -c "cd '$dir' && makepkg --printsrcinfo" | sed -n 's/^\tdepends = //p' | sort -u)
-          built=$(bsdtar -xOf "$dir/chitra-${VERSION}-"*.pkg.tar.zst .PKGINFO | sed -n 's/^depend = //p' | sort -u)
-          extra=$(comm -23 <(echo "$srcinfo") <(echo "$built"))
-          if [ -n "$extra" ]; then echo "::error::.SRCINFO lists dependencies the package lacks: $extra"; exit 1; fi
-          # uv is on this machine for the build either way, so only the list shows that users get it for search.
-          grep -qx uv <<< "$built" || { echo "::error::the package doesn't depend on uv, which search runs"; exit 1; }
-          (cd dist && sha256sum "chitra-${VERSION}-arch-x86_64.tar.gz" "chitra-${VERSION}-src.tar.gz" "chitra-${VERSION}-"*.pkg.tar.zst PKGBUILD > SHA256SUMS.txt)
+        run: cd dist && sha256sum "chitra-${VERSION}-arch-x86_64.tar.gz" "chitra-${VERSION}-src.tar.gz" "chitra-${VERSION}-"*.pkg.tar.zst PKGBUILD > SHA256SUMS.txt
 
       - name: Keep the release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

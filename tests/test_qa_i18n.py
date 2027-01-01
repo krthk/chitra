@@ -201,6 +201,66 @@ class I18nChecksTest(unittest.TestCase):
             # Atomic validation: en.json was not rewritten when fr.json failed.
             self.assertEqual((i18n_dir / "en.json").read_text(encoding="utf-8"), en_raw)
 
+    def check_sources(self, files: dict[str, str], english: dict[str, object]) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            (src / "i18n").mkdir()
+            (src / "i18n/en.json").write_text(json.dumps(english), encoding="utf-8")
+            for name, text in files.items():
+                (src / name).write_text(text, encoding="utf-8")
+            return i18n.check_sources(src)
+
+    def test_a_string_in_the_code_but_not_in_the_catalog_is_named_with_its_file(self) -> None:
+        problems = self.check_sources({
+            "backend.cpp": 'auto a = tr("Known");\nauto b = tr("Joined by "\n    "the compiler");\n',
+            "Main.qml": 'Text { text: qsTr("Missing") }\nText { text: qsTr("Say \\"hi\\" \\u2026") }\n',
+        }, {"Known": "Known"})
+        self.assertEqual(problems, [
+            "Main.qml:1: missing from en.json: 'Missing'",
+            "Main.qml:2: missing from en.json: 'Say \"hi\" …'",
+            "backend.cpp:2: missing from en.json: 'Joined by the compiler'",
+        ])
+
+    def test_strings_are_found_whatever_surrounds_them_and_only_in_calls(self) -> None:
+        problems = self.check_sources({
+            "a.cpp": "\n".join([
+                '// tr("In a comment")',
+                '/* tr("In a block") */',
+                'auto url = "https://x"; auto quoted = "tr(\\"In a string\\")";',
+                'auto raw = R"(it\'s "raw tr("In a raw string"))";',
+                'int big = 300\'000; QChar q = \'"\';',
+                'auto s = attr("Not a call"); auto t = Foo::tr ( "Found", "why it is there" );',
+            ]),
+        }, {"Found": "Found"})
+        self.assertEqual(problems, [])
+
+    def test_counts_plural_forms_variables_and_unused_strings_are_checked(self) -> None:
+        plural = {"one": "%n photo", "other": "%n photos"}
+        problems = self.check_sources({
+            "a.cpp": "\n".join([
+                'tr("%n photos", nullptr, count(a, b));',
+                'tr("%n albums", nullptr, n);',
+                'tr("%n files");',
+                'tr(label);',
+                'tr("%n files" + label, nullptr, n);',
+            ]),
+        }, {"%n photos": plural, "%n albums": "%n albums", "%n files": {"one": "%n file", "other": "%n files"},
+            "Old": "Old"})
+        self.assertEqual(len(problems), 5, problems)
+        self.assertIn("a.cpp:2: counted", problems[0])
+        self.assertIn("a.cpp:3: has plural forms", problems[1])
+        self.assertIn("a.cpp:4: qsTr()/tr() needs a literal", problems[2])
+        self.assertIn("a.cpp:5: qsTr()/tr() needs a literal", problems[3])
+        self.assertIn("no source translates it: 'Old'", problems[4])
+
+    def test_an_unreadable_english_catalog_is_a_problem_and_not_a_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            i18n_dir = Path(tmp) / "src/i18n"
+            i18n_dir.mkdir(parents=True)
+            (i18n_dir / "en.json").write_text('{"Save": "Save", "Save": "Save"}', encoding="utf-8")
+            problems = i18n.check_repo(Path(tmp))
+        self.assertEqual(problems, ["en.json: invalid JSON: duplicate key: 'Save'"])
+
     def test_wording_check_holds_the_house_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             texts = ["Couldn't save", "Could not save", "The sidecar stopped", "Pause library updates",
