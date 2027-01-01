@@ -438,6 +438,7 @@
   "Couldn’t read this album’s photos.": "इस एल्बम की तस्वीरें नहीं पढ़ी जा सकीं।",
   "Couldn’t read this photo.": "यह तस्वीर नहीं पढ़ी जा सकी।",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "इस कंप्यूटर से पूरी लाइब्रेरी नहीं हटाई जा सकी। Chitra अगली बार शुरू होने पर फिर कोशिश करेगा।",
+  "Couldn’t rename “%1”. Try again.": "“%1” का नाम नहीं बदला जा सका। फिर से कोशिश करें।",
   "Couldn’t save the file.": "फ़ाइल सहेजी नहीं जा सकी।",
   "Couldn’t save the pasted image.": "पेस्ट की गई छवि सहेजी नहीं जा सकी।",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "सेटिंग config.toml में सहेजी नहीं जा सकी। विवरण डायग्नोस्टिक्स (D) में हैं।",
@@ -889,6 +890,9 @@
   },
   "Removes the old library from this computer": "इस कंप्यूटर से पुरानी लाइब्रेरी हटाता है",
   "Removing the library from this computer…": "इस कंप्यूटर से लाइब्रेरी हटाई जा रही है…",
+  "Rename": "नाम बदलें",
+  "Rename Album": "ऐल्बम का नाम बदलें",
+  "Rename Album…": "ऐल्बम का नाम बदलें…",
   "Reset": "रीसेट करें",
   "Reset %1 to its default": "%1 को डिफ़ॉल्ट पर रीसेट करें",
   "Reset to default": "डिफ़ॉल्ट पर रीसेट करें",
@@ -1167,6 +1171,7 @@
     "one": "iCloud ने “%1” से %Ln फ़ोटो हटाने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।",
     "other": "iCloud ने “%1” से %Ln फ़ोटो हटाने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।"
   },
+  "iCloud didn’t confirm renaming “%1”. Check your albums before trying again.": "iCloud ने “%1” का नाम बदलने की पुष्टि नहीं की। फिर से कोशिश करने से पहले अपने ऐल्बम देखें।",
   "iCloud didn’t confirm “%1”. Check your albums before trying again.": "iCloud ने “%1” की पुष्टि नहीं की। फिर से कोशिश करने से पहले अपने ऐल्बम देखें।",
   "iCloud is offline or signed out.": "iCloud ऑफ़लाइन है या साइन आउट है।",
   "iCloud needs attention": "iCloud पर ध्यान देने की आवश्यकता है",
@@ -1188,6 +1193,7 @@
     "one": "“%1” भर गया है: %Ln फ़ोटो पोस्ट नहीं किया गया।",
     "other": "“%1” भर गया है: %Ln फ़ोटो पोस्ट नहीं किए गए।"
   },
+  "“%1” was renamed to “%2” on another device.": "किसी दूसरे डिवाइस पर “%1” का नाम बदलकर “%2” कर दिया गया।",
   "→ All Photos": "→ सभी फ़ोटो",
   "→ Days": "→ दिन",
   "→ Months": "→ महीने",

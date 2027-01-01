@@ -438,6 +438,7 @@
   "Couldn’t read this album’s photos.": "Kunne ikke læse billederne i dette album.",
   "Couldn’t read this photo.": "Kunne ikke læse dette billede.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "Hele biblioteket kunne ikke fjernes fra denne computer. Chitra prøver igen, næste gang det starter.",
+  "Couldn’t rename “%1”. Try again.": "Kunne ikke omdøbe “%1”. Prøv igen.",
   "Couldn’t save the file.": "Filen kunne ikke gemmes.",
   "Couldn’t save the pasted image.": "Det indsatte billede kunne ikke gemmes.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "Kunne ikke gemme indstillingen i config.toml. Diagnostik (D) har detaljer.",
@@ -889,6 +890,9 @@
   },
   "Removes the old library from this computer": "Fjerner det gamle bibliotek fra denne computer",
   "Removing the library from this computer…": "Fjerner biblioteket fra denne computer…",
+  "Rename": "Omdøb",
+  "Rename Album": "Omdøb album",
+  "Rename Album…": "Omdøb album…",
   "Reset": "Nulstil",
   "Reset %1 to its default": "Nulstil %1 til standard",
   "Reset to default": "Nulstil til standard",
@@ -1167,6 +1171,7 @@
     "one": "iCloud bekræftede ikke, at %Ln foto blev fjernet fra “%1”. Tjek albummet, før du prøver igen.",
     "other": "iCloud bekræftede ikke, at %Ln fotos blev fjernet fra “%1”. Tjek albummet, før du prøver igen."
   },
+  "iCloud didn’t confirm renaming “%1”. Check your albums before trying again.": "iCloud bekræftede ikke omdøbningen af “%1”. Tjek dine album, før du prøver igen.",
   "iCloud didn’t confirm “%1”. Check your albums before trying again.": "iCloud bekræftede ikke “%1”. Tjek dine album, før du prøver igen.",
   "iCloud is offline or signed out.": "iCloud er offline eller logget ud.",
   "iCloud needs attention": "iCloud kræver din opmærksomhed",
@@ -1188,6 +1193,7 @@
     "one": "“%1” er fuldt: %Ln foto blev ikke slået op.",
     "other": "“%1” er fuldt: %Ln fotos blev ikke slået op."
   },
+  "“%1” was renamed to “%2” on another device.": "“%1” blev omdøbt til “%2” på en anden enhed.",
   "→ All Photos": "→ Alle fotos",
   "→ Days": "→ Dage",
   "→ Months": "→ Måneder",

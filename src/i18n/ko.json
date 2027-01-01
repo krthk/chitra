@@ -368,6 +368,7 @@
   "Couldn’t read this album’s photos.": "이 앨범의 사진을 읽을 수 없습니다.",
   "Couldn’t read this photo.": "이 사진을 읽을 수 없습니다.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "이 컴퓨터에서 보관함 전체를 제거하지 못했습니다. 다음에 Chitra를 시작할 때 다시 시도합니다.",
+  "Couldn’t rename “%1”. Try again.": "“%1” 앨범의 이름을 변경할 수 없습니다. 다시 시도하세요.",
   "Couldn’t save the file.": "파일을 저장할 수 없습니다.",
   "Couldn’t save the pasted image.": "붙여넣은 이미지를 저장할 수 없습니다.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "설정을 config.toml에 저장할 수 없습니다. 자세한 내용은 진단 (D)을 확인하세요.",
@@ -785,6 +786,9 @@
   },
   "Removes the old library from this computer": "이 컴퓨터에서 이전 보관함을 제거합니다",
   "Removing the library from this computer…": "이 컴퓨터에서 보관함 제거 중…",
+  "Rename": "이름 변경",
+  "Rename Album": "앨범 이름 변경",
+  "Rename Album…": "앨범 이름 변경…",
   "Reset": "재설정",
   "Reset %1 to its default": "%1 기본값으로 재설정",
   "Reset to default": "기본값으로 재설정",
@@ -1052,6 +1056,7 @@
   "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again.": {
     "other": "iCloud에서 사진 %Ln장을 “%1” 앨범에서 제거했는지 확인하지 못했습니다. 다시 시도하기 전에 앨범을 확인하세요."
   },
+  "iCloud didn’t confirm renaming “%1”. Check your albums before trying again.": "iCloud에서 “%1” 앨범의 이름이 변경되었는지 확인하지 못했습니다. 다시 시도하기 전에 앨범 목록을 확인하세요.",
   "iCloud didn’t confirm “%1”. Check your albums before trying again.": "iCloud에서 “%1” 앨범을 확인하지 못했습니다. 다시 시도하기 전에 앨범 목록을 확인하세요.",
   "iCloud is offline or signed out.": "iCloud가 오프라인이거나 로그아웃된 상태입니다.",
   "iCloud needs attention": "iCloud 확인 필요",
@@ -1071,6 +1076,7 @@
   "“%1” is full: %Ln photos weren’t posted.": {
     "other": "“%1” 앨범이 가득 찼습니다. 사진 %Ln장을 게시하지 못했습니다."
   },
+  "“%1” was renamed to “%2” on another device.": "다른 기기에서 “%1” 앨범의 이름이 “%2”(으)로 변경되었습니다.",
   "→ All Photos": "→ 모든 사진",
   "→ Days": "→ 일별",
   "→ Months": "→ 월별",

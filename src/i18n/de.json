@@ -438,6 +438,7 @@
   "Couldn’t read this album’s photos.": "Die Fotos dieses Albums konnten nicht gelesen werden.",
   "Couldn’t read this photo.": "Dieses Foto konnte nicht gelesen werden.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "Die Mediathek konnte nicht vollständig von diesem Computer entfernt werden. Chitra versucht es beim nächsten Start erneut.",
+  "Couldn’t rename “%1”. Try again.": "„%1“ konnte nicht umbenannt werden. Versuche es erneut.",
   "Couldn’t save the file.": "Die Datei konnte nicht gespeichert werden.",
   "Couldn’t save the pasted image.": "Das eingesetzte Bild konnte nicht gespeichert werden.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "Einstellung konnte nicht in config.toml gespeichert werden. Diagnose (D) zeigt Details.",
@@ -889,6 +890,9 @@
   },
   "Removes the old library from this computer": "Entfernt die alte Mediathek von diesem Computer",
   "Removing the library from this computer…": "Mediathek wird von diesem Computer entfernt…",
+  "Rename": "Umbenennen",
+  "Rename Album": "Album umbenennen",
+  "Rename Album…": "Album umbenennen…",
   "Reset": "Zurücksetzen",
   "Reset %1 to its default": "%1 auf Standard zurücksetzen",
   "Reset to default": "Auf Standard zurücksetzen",
@@ -1167,6 +1171,7 @@
     "one": "iCloud hat das Entfernen von %Ln Foto aus „%1“ nicht bestätigt. Prüfe das Album, bevor du es erneut versuchst.",
     "other": "iCloud hat das Entfernen von %Ln Fotos aus „%1“ nicht bestätigt. Prüfe das Album, bevor du es erneut versuchst."
   },
+  "iCloud didn’t confirm renaming “%1”. Check your albums before trying again.": "iCloud hat das Umbenennen von „%1“ nicht bestätigt. Prüfe deine Alben, bevor du es erneut versuchst.",
   "iCloud didn’t confirm “%1”. Check your albums before trying again.": "iCloud hat „%1“ nicht bestätigt. Prüfe deine Alben, bevor du es erneut versuchst.",
   "iCloud is offline or signed out.": "iCloud ist offline oder abgemeldet.",
   "iCloud needs attention": "iCloud erfordert Aufmerksamkeit",
@@ -1188,6 +1193,7 @@
     "one": "„%1“ ist voll: %Ln Foto wurde nicht gepostet.",
     "other": "„%1“ ist voll: %Ln Fotos wurden nicht gepostet."
   },
+  "“%1” was renamed to “%2” on another device.": "„%1“ wurde auf einem anderen Gerät in „%2“ umbenannt.",
   "→ All Photos": "→ Alle Fotos",
   "→ Days": "→ Tage",
   "→ Months": "→ Monate",

@@ -176,7 +176,7 @@ class _FakeClient:
         records: list[dict[str, Any]] = []
         for rn in record_names:
             if rn in zone.albums:
-                records.append({"recordName": rn, "recordType": "CPLAlbum"})
+                records.append(zone.album_record(rn))
                 continue
             if rn in zone.deleted_albums:
                 records.append({"recordName": rn, "deleted": True})
@@ -354,10 +354,7 @@ class FakeLibrary:
     def _fetch_album_records(self) -> list[dict[str, Any]]:
         self.zone.rpc("albums", 0)
         with self.zone.lock:
-            return [{"recordName": album_id, "recordType": "CPLAlbum", "recordChangeTag": f"tag{album['rev']}",
-                     "fields": {"albumNameEnc": {"value": base64.b64encode(album["title"].encode()).decode()},
-                                "albumType": {"value": 0}, "position": {"value": position}}}
-                    for position, (album_id, album) in enumerate(self.zone.albums.items())]
+            return [self.zone.album_record(album_id) for album_id in self.zone.albums]
 
     def _convert_record_to_album(self, record: dict[str, Any]) -> FakeUserAlbum:
         return FakeUserAlbum(self.zone, record["recordName"])
@@ -756,6 +753,15 @@ class FakeZone:
                 if key is not None:
                     self.gone.add(key)
                 self.changes.append((name, None, True))
+
+    def album_record(self, album_id: str) -> dict[str, Any]:
+        """The CPLAlbum record of this album, as the listing and records/lookup send it."""
+        album = self.albums[album_id]
+        return {"recordName": album_id, "recordType": "CPLAlbum", "recordChangeTag": f"tag{album['rev']}",
+                "fields": {"albumNameEnc": {"type": "ENCRYPTED_BYTES",
+                                            "value": base64.b64encode(album["title"].encode()).decode()},
+                           "albumType": {"type": "INT64", "value": 0},
+                           "position": {"type": "INT64", "value": list(self.albums).index(album_id)}}}
 
     def photo_record(self, name: str, desired_keys: list[str] | None = None) -> dict[str, Any]:
         """The CPLAsset or CPLMaster record of this name, as records/lookup and changes/zone send it."""

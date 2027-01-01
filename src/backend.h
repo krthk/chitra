@@ -126,6 +126,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(bool canUpload READ canUpload NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canAlbums READ canAlbums NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool deletingAlbum READ deletingAlbum NOTIFY deletingAlbumChanged)
+    Q_PROPERTY(bool renamingAlbum READ renamingAlbum NOTIFY renamingAlbumChanged)
     Q_PROPERTY(bool canSharedAlbums READ canSharedAlbums NOTIFY capabilitiesChanged)
     // Files dropped on a Shared Album can be uploaded and posted to it (v30).
     Q_PROPERTY(bool canPostFiles READ canPostFiles NOTIFY capabilitiesChanged)
@@ -348,6 +349,10 @@ public:
     bool deletingAlbum() const { return m_albumDeletion != 0; }
     // Deletes an album of the user's in iCloud, one at a time, once the window has asked. Its photos stay.
     Q_INVOKABLE void deleteAlbum(const QString &albumId);
+    bool renamingAlbum() const { return m_albumRenaming != 0; }
+    // Renames an album of the user's in iCloud, one at a time. seenTitle is the name the user saw when they
+    // asked: if iCloud has another by now, that one stays. The new name shows at once, until iCloud says no.
+    Q_INVOKABLE void renameAlbum(const QString &albumId, const QString &seenTitle, const QString &newTitle);
     int totalCount() const { return m_rowModel.totalAssets(); }
     QString library() const;
     void setLibrary(const QString &key);
@@ -721,6 +726,7 @@ signals:
     void favoriteChanged();
     void deleteChanged();
     void deletingAlbumChanged();
+    void renamingAlbumChanged();
     void syncChanged();
     void syncOutcomeChanged();
     void heldDeletionsChanged();
@@ -1151,6 +1157,10 @@ private:
     QString m_deletingAlbumTitle;
     QSet<QString> m_deletedAlbums; // by this window; an album's id never returns
     void dropDeletedAlbums();
+    void onAlbumRenamed(int requestId, bool ok, const QString &code, const QString &title);
+    int m_albumRenaming = 0; // the request that renames an album, until it is answered
+    struct { QString albumId, from, to, name; } m_renamedAlbum; // the last one, name as messages say it; see showRenamedAlbum()
+    void showRenamedAlbum();
     int m_writeSkipped = 0;         // selected photos the change under way left out
     int m_deleteSelection = -1;     // m_selectionRevision when a delete of the selection was sent, else -1
     int m_favoriteSelection = -1;   // the same for a favorite change

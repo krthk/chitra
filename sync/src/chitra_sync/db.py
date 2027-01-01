@@ -471,6 +471,7 @@ class SyncDatabase:
             self._conn.execute("PRAGMA synchronous = NORMAL;")
             self._deleted_albums = {  # see delete_album()
                 str(r[0]) for r in self._conn.execute("SELECT album_id FROM albums WHERE is_deleted = 2")}
+            self._stale_album_tags: set[tuple[str, str]] = set()  # (album, change tag); see rename_album()
             # (source, album, asset) of what Chitra took out of an album; see remove_album_members()
             self._removed_members = {
                 (str(r[0]), str(r[1]), str(r[2]))
@@ -1092,7 +1093,8 @@ class SyncDatabase:
         """Upsert listed albums/folders for ``source_id``; mark those in ``gone`` deleted and drop their
         memberships. Any other album is left as it is, so one made while the caller listed (#272) survives."""
         with self._write() as cur:
-            batch = [a for a in albums if a.album_id not in self._deleted_albums]
+            batch = [a for a in albums if a.album_id not in self._deleted_albums
+                     and (a.album_id, a.sync_tag) not in self._stale_album_tags]
             before = _rows_written(cur)
             if source_id == "icloud":
                 known = {str(r[0]): bool(r[1]) for r in cur.execute(
@@ -1204,6 +1206,33 @@ class SyncDatabase:
                         (album_id,))
             cur.execute("DELETE FROM album_adds_waiting WHERE album_id = ?", (album_id,))
             cur.execute("DELETE FROM album_removals WHERE source_id = 'icloud' AND album_id = ?", (album_id,))
+
+    def album_title(self, album_id: str) -> str:
+        """The name the catalog has for this user album."""
+        row = self._row("SELECT title FROM albums WHERE source_id = 'icloud' AND album_id = ?", album_id)
+        return str(row[0]) if row else ""
+
+    def rename_album(self, album_id: str, title: str, before: str, stale_tag: str) -> str:
+        """A user album Chitra just renamed in iCloud, or found renamed there. Returns the name the catalog
+        has now: if that was no longer ``before``, its name when iCloud was asked, a sync has brought a
+        newer one, which stays.
+
+        ``stale_tag`` is the change tag iCloud had it under before. A listing that still shows that one,
+        or the one the catalog has, began before the rename or lags it (#272), and leaves the album as
+        it is. Kept in memory only: the lag is seconds.
+        """
+        new: set[tuple[str, str]] = set()
+        with self._write(on_rollback=lambda: self._stale_album_tags.difference_update(new)) as cur:
+            row = cur.execute("SELECT title, sync_tag FROM albums WHERE source_id = 'icloud' AND album_id = ?"
+                              " AND is_deleted = 0", (album_id,)).fetchone()
+            now, tag = row or (title, "")
+            replaces = now == before and now != title
+            new.update({(album_id, old) for old in (stale_tag, tag if replaces else "") if old} - self._stale_album_tags)
+            self._stale_album_tags |= new
+            if not replaces:
+                return str(now)
+            cur.execute("UPDATE albums SET title = ? WHERE source_id = 'icloud' AND album_id = ?", (title, album_id))
+            return title
 
     def deleted_here(self, album_id: str) -> bool:
         """Whether Chitra deleted this album (see delete_album())."""

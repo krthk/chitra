@@ -112,6 +112,7 @@ ApplicationWindow {
     readonly property var shortcutsPanel: shortcutsLoader.item
     readonly property var goToDateSheet: goToDateDialog.sheet
     readonly property var deleteAlbumSheet: deleteAlbumDialog.sheet
+    readonly property var renameAlbumSheet: renameAlbumDialog.sheet
     readonly property var removePostsSheet: removePostsDialog.sheet
     readonly property var exportSheet: exportDialog.sheet
     readonly property var activeSlideshow: slideshowLoader.item
@@ -120,7 +121,7 @@ ApplicationWindow {
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
                                          || signOutDialog.opened || albumProposalDialog.opened || indexDialog.opened
                                          || albumPickerDialog.opened || deleteAlbumDialog.opened || removePostsDialog.opened
-                                         || exportDialog.opened
+                                         || exportDialog.opened || renameAlbumDialog.opened
                                          // Keys typed while its photos are looked up are meant for its field, or its buttons.
                                          || Boolean(backend.albumPicker?.checking)
                                          || Boolean(backend.albumRemoval?.checking)
@@ -6028,6 +6029,42 @@ ApplicationWindow {
         onAccepted: backend.deleteAlbum(albumId)
     }
 
+    // A new name for one of the user's albums (#33).
+    QuestionDialog {
+        id: renameAlbumDialog
+        objectName: "renameAlbumDialog"
+        loaderName: "renameAlbumSheetLoader"
+        source: "qrc:/RenameAlbumSheet.qml"
+        width: Math.min(428, win.width - 48)
+        title: qsTr("Rename Album")
+        property string albumId: ""
+        property string albumTitle: ""
+
+        Connections {
+            target: backend
+            enabled: renameAlbumDialog.opened
+            function onCapabilitiesChanged() {
+                if (!backend.canAlbums)
+                    renameAlbumDialog.reject()
+            }
+        }
+        Connections {
+            target: backend.userAlbums
+            enabled: renameAlbumDialog.opened
+            function onRevisionChanged() { // deleted on another device, say
+                if (!backend.userAlbums.contains(renameAlbumDialog.albumId))
+                    renameAlbumDialog.reject()
+            }
+        }
+
+        onSheetLoaded: {
+            sheet.confirmed.connect(accept)
+            sheet.cancelled.connect(reject)
+        }
+        onOpened: sheet.reset(albumTitle)
+        onAccepted: backend.renameAlbum(albumId, albumTitle, sheet.name)
+    }
+
     // Confirm removing posts from a Shared Album, where they go for everyone (Q69).
     QuestionDialog {
         id: removePostsDialog
@@ -6577,6 +6614,7 @@ ApplicationWindow {
         property string albumTitle: ""
         property int itemCount: 0
         property bool isShared: false
+        readonly property bool canChange: !isShared && backend.canAlbums && !backend.deletingAlbum && !backend.renamingAlbum
         items: [
             { id: "exportAlbum", visible: itemCount > 0, text: qsTr("Export Album…") },
             { separator: true },
@@ -6584,7 +6622,8 @@ ApplicationWindow {
             { id: "addFolder", visible: !isShared && backend.canUpload, text: qsTr("Add Folder…") },
             { id: "pasteIntoAlbum", visible: !isShared && backend.canUpload, text: qsTr("Paste into Album") },
             { separator: true },
-            { id: "deleteAlbum", visible: !isShared && backend.canAlbums && !backend.deletingAlbum, destructive: true,
+            { id: "renameAlbum", visible: canChange, text: qsTr("Rename Album…") },
+            { id: "deleteAlbum", visible: canChange, destructive: true,
               text: qsTr("Delete Album…") }
         ]
         onTriggered: function(actionId) {
@@ -6596,7 +6635,11 @@ ApplicationWindow {
                 backend.uploads?.importFolder(albumId)
             else if (actionId === "pasteIntoAlbum")
                 backend.uploads?.paste(albumId)
-            else if (actionId === "deleteAlbum") {
+            else if (actionId === "renameAlbum") {
+                renameAlbumDialog.albumId = albumId
+                renameAlbumDialog.albumTitle = albumTitle
+                renameAlbumDialog.open()
+            } else if (actionId === "deleteAlbum") {
                 deleteAlbumDialog.albumId = albumId
                 deleteAlbumDialog.albumTitle = albumTitle
                 deleteAlbumDialog.open()

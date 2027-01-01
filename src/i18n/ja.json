@@ -368,6 +368,7 @@
   "Couldn’t read this album’s photos.": "このアルバムの写真を読み込めませんでした。",
   "Couldn’t read this photo.": "この写真を読み込めませんでした。",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "このコンピュータからライブラリ全体を削除できませんでした。次回Chitraの起動時にもう一度試します。",
+  "Couldn’t rename “%1”. Try again.": "「%1」の名前を変更できませんでした。もう一度お試しください。",
   "Couldn’t save the file.": "ファイルを保存できませんでした。",
   "Couldn’t save the pasted image.": "ペーストした画像を保存できませんでした。",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "設定を config.toml に保存できませんでした。詳細は診断 (D) をご覧ください。",
@@ -785,6 +786,9 @@
   },
   "Removes the old library from this computer": "古いライブラリをこのコンピュータから削除します",
   "Removing the library from this computer…": "このコンピュータからライブラリを削除中…",
+  "Rename": "名前を変更",
+  "Rename Album": "アルバム名を変更",
+  "Rename Album…": "アルバム名を変更…",
   "Reset": "リセット",
   "Reset %1 to its default": "%1 をデフォルトにリセット",
   "Reset to default": "デフォルトに戻す",
@@ -1052,6 +1056,7 @@
   "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again.": {
     "other": "写真 %Ln 枚の「%1」からの削除を iCloud で確認できませんでした。もう一度試す前にアルバムを確認してください。"
   },
+  "iCloud didn’t confirm renaming “%1”. Check your albums before trying again.": "「%1」の名前の変更を iCloud で確認できませんでした。もう一度試す前にアルバムを確認してください。",
   "iCloud didn’t confirm “%1”. Check your albums before trying again.": "「%1」の作成を iCloud で確認できませんでした。もう一度試す前にアルバムを確認してください。",
   "iCloud is offline or signed out.": "iCloudはオフラインまたはサインアウト状態です。",
   "iCloud needs attention": "iCloudの確認が必要です",
@@ -1071,6 +1076,7 @@
   "“%1” is full: %Ln photos weren’t posted.": {
     "other": "「%1」は上限に達しています: 写真 %Ln 枚は投稿されませんでした。"
   },
+  "“%1” was renamed to “%2” on another device.": "「%1」は別のデバイスで「%2」に名前が変更されました。",
   "→ All Photos": "→ すべての写真",
   "→ Days": "→ 日別",
   "→ Months": "→ 月別",

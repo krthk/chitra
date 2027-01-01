@@ -1679,7 +1679,9 @@ serve(auth_resume=resume)
     static QStringList albumWrites(const UiHarness &ui) {
         QStringList out;
         for (const QByteArray &line : fixtures::readFile(ui.dir.filePath("upload.commands")).split('\n'))
-            if (const QJsonObject o = QJsonDocument::fromJson(line).object(); !o.isEmpty())
+            if (const QJsonObject o = QJsonDocument::fromJson(line).object(); o.value("cmd").toString() == "album_rename")
+                out << QStringLiteral("album_rename %1 %2").arg(o.value("album_id").toString(), o.value("title").toString());
+            else if (!o.isEmpty())
                 out << QStringLiteral("%1 %2 %3").arg(o.value("cmd").toString(),
                                                      o.value("title").toString() + o.value("album_id").toString(),
                                                      o.value("asset_ids").toVariant().toStringList().join(',')).trimmed();
@@ -3232,7 +3234,7 @@ serve(auth_resume=resume)
                 out << item.toMap().value("id").toString();
             return out;
         };
-        QCOMPARE(offered(), QStringList{"deleteAlbum"});
+        QCOMPARE(offered(), (QStringList{"renameAlbum", "deleteAlbum"}));
         click(ui.window, named(ui.root, "contextMenuItem_deleteAlbum"));
         QTRY_VERIFY(deleteAlbumDialog(ui)->property("opened").toBool());
         click(ui.window, named(ui.root, "deleteAlbumConfirmButton"));
@@ -3271,6 +3273,237 @@ serve(auth_resume=resume)
                 QVERIFY2(sceneRect(sheet).contains(sceneRect(named(ui.root, button))), button);
                 QVERIFY2(sceneRect(detail).bottom() <= sceneRect(named(ui.root, button)).top(), button);
             }
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
+    }
+
+    static QObject *renameAlbumDialog(const UiHarness &ui) { return ui.window->findChild<QObject *>("renameAlbumDialog"); }
+    static QString rowTitle(const UiHarness &ui, const QString &albumId) {
+        auto *row = albumRow(ui, albumId);
+        return row ? mapProperty(row, "modelData").value("title").toString() : QString();
+    }
+    // Right-click, Rename Album…: whether the dialog is up, with the name selected in its field.
+    static bool askToRename(const UiHarness &ui, const QString &albumId) {
+        const QString title = rowTitle(ui, albumId);
+        rightClick(ui.window, albumRow(ui, albumId));
+        if (!QTest::qWaitFor([&] { return albumMenu(ui)->property("opened").toBool(); }))
+            return false;
+        settle(ui.window);
+        click(ui.window, named(ui.root, "contextMenuItem_renameAlbum"));
+        const bool asked = QTest::qWaitFor([&] {
+            auto *field = named(ui.root, "renameAlbumName");
+            return renameAlbumDialog(ui)->property("opened").toBool() && field && field->hasActiveFocus()
+                && field->property("selectedText").toString() == title.left(255);
+        });
+        settle(ui.window);
+        return asked;
+    }
+
+    void renameAlbumFromTheSidebar_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("dark-en") << "en" << false << QSize(1280, 800);
+        QTest::newRow("light-ar-minimum") << "ar" << true << QSize(720, 480);
+    }
+
+    // #33: right-click, Rename Album…, and only a new name renames: that album, once.
+    void renameAlbumFromTheSidebar() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(QSize, size);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        openWithAlbums(ui, "rename-album-" + QString::fromLatin1(QTest::currentDataTag()), language, true, {1280, 800}, light);
+        if (QTest::currentTestFailed())
+            return;
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size().toSize(), size);
+        settle(ui.window);
+        const auto closed = [&] {
+            return QTest::qWaitFor([&] { return !renameAlbumDialog(ui)->property("visible").toBool(); });
+        };
+        QVERIFY(ui.window->property("renameAlbumSheet").value<QObject *>() == nullptr); // costs nothing until asked
+
+        // Folders and Shared Albums have no menu.
+        for (auto *row : {albumRow(ui, "FOLD"), named(ui.root, "sharedAlbum_0")}) {
+            rightClick(ui.window, row);
+            settle(ui.window);
+            QVERIFY(!albumMenu(ui)->property("visible").toBool());
+        }
+
+        rightClick(ui.window, albumRow(ui, "TRIP"));
+        QTRY_VERIFY(albumMenu(ui)->property("opened").toBool());
+        settle(ui.window);
+        QVERIFY(named(ui.root, "contextMenuItem_renameAlbum"));
+        QVERIFY(ui.snapshot("menu"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!albumMenu(ui)->property("visible").toBool());
+
+        // Nothing to rename to: the same name, none, or only spaces.
+        QVERIFY(askToRename(ui, "TRIP"));
+        QVERIFY(ui.snapshot("dialog"));
+        auto *field = named(ui.root, "renameAlbumName");
+        auto *confirm = named(ui.root, "renameAlbumConfirmButton");
+        const auto refused = [&] {
+            const bool enabled = confirm->isEnabled();
+            pressKey(ui.window, Qt::Key_Return);
+            settle(ui.window);
+            return !enabled && renameAlbumDialog(ui)->property("opened").toBool() && !ui.backend->renamingAlbum();
+        };
+        QVERIFY(ui.window->property("dialogTyping").toBool());
+        QVERIFY(refused());
+        pressKey(ui.window, Qt::Key_Backspace);
+        QCOMPARE(field->property("text").toString(), QString());
+        QVERIFY(refused());
+        typeText(ui.window, "  ");
+        QVERIFY(refused());
+
+        // A shortcut's letter is a letter here.
+        const bool sidebar = ui.window->property("sidebarOpen").toBool();
+        pressChar(ui.window, 's');
+        QCOMPARE(field->property("text").toString(), QString("  s"));
+        QCOMPARE(ui.window->property("sidebarOpen").toBool(), sidebar);
+        QTRY_VERIFY(confirm->isEnabled());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(closed());
+        QVERIFY(askToRename(ui, "TRIP")); // with the album's name again
+        typeText(ui.window, "Nope");
+        click(ui.window, named(ui.root, "renameAlbumCancelButton"));
+        QVERIFY(closed());
+        QTest::qWait(100);
+        QVERIFY(albumWrites(ui).isEmpty());
+        QCOMPARE(rowTitle(ui, "TRIP"), QString("Trip"));
+
+        // From the row with the keyboard alone, and Escape goes back there.
+        albumRow(ui, "TRIP")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Menu);
+        QTRY_VERIFY(albumMenu(ui)->property("opened").toBool());
+        for (int i = 0; i < 8 && !named(ui.root, "contextMenuItem_renameAlbum")->hasActiveFocus(); ++i)
+            pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(renameAlbumDialog(ui)->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "renameAlbumName")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(closed());
+        QTRY_VERIFY(albumRow(ui, "TRIP")->hasActiveFocus());
+
+        // Return renames it, and the keys are the window's again.
+        click(ui.window, albumRow(ui, "TRIP"));
+        QTRY_COMPARE(ui.backend->activeAlbumId(), QString("TRIP"));
+        QVERIFY(askToRename(ui, "TRIP"));
+        typeText(ui.window, "Rome");
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(closed());
+        QTRY_COMPARE(albumWrites(ui), QStringList{"album_rename TRIP Rome"});
+        QTRY_COMPARE(rowTitle(ui, "TRIP"), QString("Rome"));
+        QCOMPARE(ui.backend->activeAlbumTitle(), QString("Rome"));
+        QTRY_VERIFY(!ui.backend->renamingAlbum());
+        settle(ui.window);
+        pressChar(ui.window, 's');
+        QTRY_COMPARE(ui.window->property("sidebarOpen").toBool(), !sidebar);
+        pressChar(ui.window, 's');
+        QTRY_COMPARE(ui.window->property("sidebarOpen").toBool(), sidebar);
+        settle(ui.window);
+
+        // Two albums of one name are told apart. The Rename button does it too.
+        QVERIFY(askToRename(ui, "INNER"));
+        typeText(ui.window, "Tripod");
+        click(ui.window, named(ui.root, "renameAlbumConfirmButton"));
+        QVERIFY(closed());
+        QTRY_COMPARE(rowTitle(ui, "INNER"), QString("Tripod"));
+        QTRY_VERIFY(!ui.backend->renamingAlbum());
+        settle(ui.window);
+        QVERIFY(askToRename(ui, "INNER"));
+        typeText(ui.window, "Nook");
+        click(ui.window, named(ui.root, "renameAlbumConfirmButton"));
+        QVERIFY(closed());
+        QTRY_COMPARE(albumWrites(ui), (QStringList{"album_rename TRIP Rome", "album_rename INNER Tripod",
+                                                   "album_rename INNER Nook"}));
+        QTRY_COMPARE(rowTitle(ui, "INNER"), QString("Nook"));
+        QCOMPARE(rowTitle(ui, "TRIPOD"), QString("Tripod"));
+        QCOMPARE(ui.backend->activeAlbumId(), QString("TRIP"));
+        QCOMPARE(ui.backend->errorMessage(), QString());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The album can go while its name is asked for, and so can the connection.
+    void renameAlbumDialogEndsWithItsAlbumOrTheConnection() {
+        UiHarness ui;
+        openWithAlbums(ui, "rename-album-ends");
+        if (QTest::currentTestFailed())
+            return;
+        const auto sync = [&](const char *mode) {
+            QVERIFY(writeFile(ui.dir.filePath("upload.mode"), mode));
+            ui.backend->refreshNow();
+        };
+        QVERIFY(askToRename(ui, "TRIP"));
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE albums SET is_deleted = 1 WHERE album_id = 'TRIPOD';"));
+        sync("albums_updated");
+        QTRY_VERIFY(!albumRow(ui, "TRIPOD"));
+        QVERIFY(renameAlbumDialog(ui)->property("opened").toBool()); // another album's end is nothing to it
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE albums SET is_deleted = 1 WHERE album_id = 'TRIP';"));
+        sync("albums_updated");
+        QTRY_VERIFY(!renameAlbumDialog(ui)->property("visible").toBool());
+
+        QVERIFY(askToRename(ui, "INNER"));
+        sync("libraries_closed");
+        QTRY_VERIFY(!renameAlbumDialog(ui)->property("visible").toBool());
+        QVERIFY(!ui.backend->canAlbums());
+
+        // While one is being renamed the menu offers neither that nor deleting.
+        sync("albums_only");
+        QTRY_VERIFY(ui.backend->canAlbums() && !ui.backend->canUpload());
+        QVERIFY(albumWrites(ui).isEmpty());
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "rename_silent"));
+        QVERIFY(askToRename(ui, "INNER"));
+        typeText(ui.window, "Nook");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->renamingAlbum());
+        QTRY_COMPARE(albumWrites(ui), QStringList{"album_rename INNER Nook"});
+        QTRY_VERIFY(!renameAlbumDialog(ui)->property("visible").toBool());
+        QCOMPARE(rowTitle(ui, "INNER"), QString("Nook")); // before iCloud answers
+        rightClick(ui.window, albumRow(ui, "INNER"));
+        settle(ui.window);
+        for (const QVariant &item : albumMenu(ui)->property("normalizedItems").toList())
+            QVERIFY(item.toMap().value("id") != "renameAlbum" && item.toMap().value("id") != "deleteAlbum");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A title of any length leaves the dialog and its buttons inside the smallest window.
+    void renameAlbumDialogFitsALongTitle() {
+        for (const QString &title : {QString("Summer ").repeated(60), QString(1000, 'W')}) {
+            UiHarness ui;
+            openWithAlbums(ui, "rename-album-long");
+            if (QTest::currentTestFailed())
+                return;
+            ui.window->resize(720, 480);
+            QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+            settle(ui.window);
+            QVERIFY(execCatalog(ui.dir.filePath("data"),
+                                "UPDATE albums SET title = '" + title.toUtf8() + "' WHERE album_id = 'TRIP';"));
+            QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "albums_updated"));
+            ui.backend->refreshNow();
+            QTRY_COMPARE(rowTitle(ui, "TRIP"), title);
+            QVERIFY(askToRename(ui, "TRIP"));
+            QVERIFY(ui.snapshot(title.startsWith('W') ? "one-word" : "words"));
+            const QRectF window(QPointF(0, 0), QSizeF(720, 480));
+            auto *sheet = named(ui.root, "renameAlbumSheet");
+            auto *field = named(ui.root, "renameAlbumName");
+            auto *confirm = named(ui.root, "renameAlbumConfirmButton");
+            QVERIFY(window.contains(sceneRect(sheet)));
+            for (const char *name : {"renameAlbumName", "renameAlbumConfirmButton", "renameAlbumCancelButton"})
+                QVERIFY2(sceneRect(sheet).contains(sceneRect(named(ui.root, name))), name);
+            // The field holds 255 characters of it, which is no change.
+            QCOMPARE(field->property("text").toString(), title.left(255));
+            QVERIFY(!confirm->isEnabled());
+            pressKey(ui.window, Qt::Key_Return);
+            settle(ui.window);
+            QVERIFY(renameAlbumDialog(ui)->property("opened").toBool());
+            pressKey(ui.window, Qt::Key_Right);
+            pressKey(ui.window, Qt::Key_Backspace);
+            QTRY_VERIFY(confirm->isEnabled());
+            QVERIFY(albumWrites(ui).isEmpty());
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
         }
     }

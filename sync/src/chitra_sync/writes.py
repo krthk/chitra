@@ -304,14 +304,25 @@ def _turned_down(exc: Exception) -> bool:
     return bool(codes) and "INTERNAL_ERROR" not in codes
 
 
-def delete_album(library: Any, album_id: str, *, authorize: Callable[[], bool] = lambda: True) -> None:
-    """Delete a user album, as pyicloud's PhotoAlbum.delete does: one update that sets only its
-    isDeleted. The photos in it are left alone. An album that is already gone counts as done.
+class RenamedElsewhere(ValueError):
+    """The album no longer has the name the user saw: nothing was sent. ``title`` is the one it has."""
 
+    def __init__(self, title: str) -> None:
+        super().__init__("the album was renamed elsewhere")
+        self.title = title
+
+
+def _update_album(library: Any, album_id: str, field_name: str, value: dict[str, Any], *,
+                  is_done: Callable[[Any | None], bool | None], authorize: Callable[[], bool]) -> str:
+    """One update that sets only this field of a user album, as pyicloud's PhotoAlbum does. Returns the
+    change tag the album had before it, or "" if nothing had to be sent.
+
+    ``is_done`` says whether the album, None once it is gone, is as asked, or None if its record
+    doesn't tell, and then nothing is sent. Asked before that, it may also raise to stop the update.
     The update carries the change tag of a lookup made just before. After a conflict the album is
-    looked up and sent once more; while iCloud is too busy for it, it is sent again. An answer
-    that doesn't confirm the deletion is settled by looking the album up. Raises
-    ``NotConfirmed`` when iCloud may have deleted it, anything else when it hasn't.
+    looked up and sent once more; while iCloud is too busy for it, it is sent again. An answer that
+    doesn't confirm the update is settled by looking the album up. Raises ``NotConfirmed`` when iCloud
+    may have taken it, anything else when it hasn't.
     """
     client = library._client
     zone = CKZoneIDReq(**library.zone_id)
@@ -323,10 +334,7 @@ def delete_album(library: Any, album_id: str, *, authorize: Callable[[], bool] =
         error = getattr(record, "serverErrorCode", None)
         if record is None or (error and error != "NOT_FOUND"):
             raise ValueError(f"iCloud didn't say how the album is now: {error or 'no answer for it'}")
-        if (error or getattr(record, "deleted", False) is True  # a tombstone
-                or record_field_value(record, "isDeleted") or record_field_value(record, "isExpunged")):
-            return None
-        return record
+        return None if error else _unless_deleted(record)
 
     def send(tag: str) -> Any:
         if not authorize():
@@ -334,7 +342,7 @@ def delete_album(library: Any, album_id: str, *, authorize: Callable[[], bool] =
         operation = CKModifyOperation(
             operationType="update",
             record=CKWriteRecord(recordName=album_id, recordType="CPLAlbum", recordChangeTag=tag,
-                                 fields={"isDeleted": {"type": "INT64", "value": 1}}),
+                                 fields={field_name: value}),
         )
         try:
             return client.modify(operations=[operation], zone_id=zone, atomic=True)
@@ -345,26 +353,62 @@ def delete_album(library: Any, album_id: str, *, authorize: Callable[[], bool] =
 
     for last_try in (False, True):
         album = current()
-        if album is None:
-            return
+        done = is_done(album)
+        if done is None:
+            raise ValueError("iCloud didn't say how the album is now")
+        if done:
+            return ""
         if (getattr(album, "recordType", None) != "CPLAlbum" or not album.recordChangeTag
                 or record_field_value(album, "albumType") not in (None, AlbumTypeEnum.ALBUM.value)):
             raise ValueError("not a user album")
+        tag = str(album.recordChangeTag)
         try:
-            response = _while_busy(lambda: send(album.recordChangeTag), _ignore)
+            response = _while_busy(lambda: send(tag), _ignore)
             break
         except PhotosApiError as exc:
             if last_try or not _conflict(exc.payload):
                 raise
-    if any(getattr(r, "recordName", None) == album_id and record_field_value(r, "isDeleted") == 1
-           for r in response.records):
-        return
     try:
-        album = current()
+        if (any(getattr(r, "recordName", None) == album_id and is_done(_unless_deleted(r)) for r in response.records)
+                or is_done(current())):
+            return tag
     except Exception as exc:
         raise NotConfirmed(str(exc)) from exc
-    if album is not None:
-        raise NotConfirmed("iCloud took the change, but still has the album")
+    raise NotConfirmed("iCloud took the change, but doesn't have the album so")
+
+
+def _unless_deleted(album: Any) -> Any | None:
+    """This album's record, or None if it says that the album is gone."""
+    gone = (getattr(album, "deleted", False) is True  # a tombstone
+            or record_field_value(album, "isDeleted") or record_field_value(album, "isExpunged"))
+    return None if gone else album
+
+
+def delete_album(library: Any, album_id: str, *, authorize: Callable[[], bool] = lambda: True) -> None:
+    """Delete a user album (``_update_album``). The photos in it are left alone. An album that is
+    already gone counts as done."""
+    _update_album(library, album_id, "isDeleted", {"type": "INT64", "value": 1},
+                  is_done=lambda album: album is None, authorize=authorize)
+
+
+def rename_album(library: Any, album_id: str, title: str, old_title: str, *,
+                 authorize: Callable[[], bool] = lambda: True) -> str:
+    """Give a user album another name (``_update_album``, whose tag this returns). One that has the
+    name already counts as done. Raises ``RenamedElsewhere`` if its name is no longer ``old_title``,
+    also when that shows only after a conflict."""
+    def is_done(album: Any | None) -> bool | None:
+        if album is None:
+            raise ValueError("the album is gone")
+        now = decode_encrypted_text(album, "albumNameEnc")
+        if now is None and old_title:
+            return None
+        if now is not None and now not in (title, old_title):
+            raise RenamedElsewhere(now)
+        return now == title
+    return _update_album(
+        library, album_id, "albumNameEnc",
+        {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(title.encode()).decode()},
+        is_done=is_done, authorize=authorize)
 
 
 def album_relation(library: Any, asset_id: str, album_id: str) -> CKModifyOperation:

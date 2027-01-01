@@ -111,7 +111,7 @@
 //   stall      what: sync | downloads; waited_s: work pending 60 s without progress (said
 //              once per stall). Progress: a download ended or bytes came in; a sync read a
 //              page, a batch or a face crop, or moved its phase
-//   icloud_write  kind: favorite | delete | album_create | album_add | album_delete |
+//   icloud_write  kind: favorite | delete | album_create | album_add | album_delete | album_rename |
 //              album_remove | shared_album_remove | upload; n, done, failed, outcome, error, ms
 //   exception  type, where (the thread), text (the traceback)
 //   dropped    n: lines lost because the queue (20000) filled; with reason "write", lines

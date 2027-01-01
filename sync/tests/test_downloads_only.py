@@ -142,7 +142,8 @@ class DownloadsOnlyTests(AccountTestCase):
         self.start_command()
         self.wait(self.auth_states, "the session")
         refused = ["auth_login", "auth_2fa", "sign_out", "clear_library", "set_favorite", "delete_asset",
-                   "deletions_apply", "album_create", "album_add", "album_delete", "album_remove",
+                   "deletions_apply", "album_create", "album_add", "album_delete", "album_rename",
+                   "album_remove",
                    "shared_album_add", "shared_album_remove", "shared_album_cancel", "upload",
                    "upload_release", "upload_retry", "upload_discard", "sync_stop", "libraries_open",
                    "open_video", "close_video"]

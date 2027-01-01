@@ -578,6 +578,7 @@
   "Couldn’t read this album’s photos.": "Не удалось прочитать фото этого альбома.",
   "Couldn’t read this photo.": "Не удалось прочитать это фото.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "Не удалось полностью удалить медиатеку с этого компьютера. Chitra повторит попытку при следующем запуске.",
+  "Couldn’t rename “%1”. Try again.": "Не удалось переименовать «%1». Повторите попытку.",
   "Couldn’t save the file.": "Не удалось сохранить файл.",
   "Couldn’t save the pasted image.": "Не удалось сохранить вставленное изображение.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "Не удалось сохранить настройку в config.toml. Подробности в «Диагностике» (D).",
@@ -1097,6 +1098,9 @@
   },
   "Removes the old library from this computer": "Удаляет старую медиатеку с этого компьютера",
   "Removing the library from this computer…": "Удаление медиатеки с этого компьютера…",
+  "Rename": "Переименовать",
+  "Rename Album": "Переименовать альбом",
+  "Rename Album…": "Переименовать альбом…",
   "Reset": "Сбросить",
   "Reset %1 to its default": "Сбросить «%1» по умолчанию",
   "Reset to default": "Вернуть по умолчанию",
@@ -1397,6 +1401,7 @@
     "many": "iCloud не подтвердил, что %Ln фото убрано из «%1». Проверьте альбом, прежде чем повторить попытку.",
     "other": "iCloud не подтвердил, что %Ln фото убрано из «%1». Проверьте альбом, прежде чем повторить попытку."
   },
+  "iCloud didn’t confirm renaming “%1”. Check your albums before trying again.": "iCloud не подтвердил переименование «%1». Проверьте свои альбомы, прежде чем повторить попытку.",
   "iCloud didn’t confirm “%1”. Check your albums before trying again.": "iCloud не подтвердил создание «%1». Проверьте свои альбомы, прежде чем повторить попытку.",
   "iCloud is offline or signed out.": "iCloud не в сети или выполнен выход.",
   "iCloud needs attention": "Требуется внимание iCloud",
@@ -1422,6 +1427,7 @@
     "many": "Альбом «%1» заполнен: %Ln фото не опубликовано.",
     "other": "Альбом «%1» заполнен: %Ln фото не опубликовано."
   },
+  "“%1” was renamed to “%2” on another device.": "Альбом «%1» переименован в «%2» на другом устройстве.",
   "→ All Photos": "→ Все фото",
   "→ Days": "→ Дни",
   "→ Months": "→ Месяцы",

@@ -471,7 +471,7 @@ serve(log='fake-sync.commands', hello={'protocol': 2}, auth_resume=auth_resume, 
             const QList<QJsonObject> sent = loggedCommands(logPath);
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 32);
+            QCOMPARE(sent.first().value("protocol").toInt(), 33);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
             QCOMPARE(sent.first().value("record"), QJsonValue(false)); // diagnostics.record is off
 
@@ -494,7 +494,7 @@ serve(log='fake-sync.commands', hello={'protocol': 2}, auth_resume=auth_resume, 
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = loggedCommands(logPath);
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 32);
+            QCOMPARE(sent.first().value("protocol").toInt(), 33);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
             QCOMPARE(sent.first().value("record"), QJsonValue(true));
         }
@@ -815,7 +815,7 @@ serve(log='fake-sync.commands', auth_resume=auth_resume, sync_start=sync_start)
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 32);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 33);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
@@ -849,7 +849,7 @@ serve(log='fake-sync.commands', auth_resume=auth_resume, sync_start=sync_start)
             backend.applyHeldDeletions();
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(commands("deletions_apply").constLast().value("revision").toInt(), 106);
-            QCOMPARE(backend.totalCount(), 30);
+            QTRY_COMPARE(backend.totalCount(), 30);
             backend.ignoreHeldDeletions();
         }
         // "For now": the next start asks again.
@@ -2772,6 +2772,247 @@ serve(log='fake-sync.commands', hello={'protocol': 9}, auth_resume=auth_resume, 
             const QString title = QString(79, u'x') + u'…';
             QTRY_COMPARE(rig.backend->errorMessage() + rig.backend->noticeMessage(),
                          (mode.isEmpty() ? QString("Deleted “%1”.") : QString("Couldn’t delete “%1”. Try again.")).arg(title));
+        }
+    }
+
+    // album_rename (v33): one command with the new name and the one the user saw, and its answer, told apart by
+    // its id.
+    void renameAlbumSpeaksTheProtocol() {
+        AlbumRig rig; // for its catalog and sidecar
+        QVERIFY(rig.start());
+        rig.backend.reset();
+        QFile::remove(rig.dir.filePath("upload.commands"));
+        chitra::CatalogDb db(rig.dbPath());
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, rig.opts.cacheDir);
+        chitra::ICloudSource source(&db, &cache, rig.opts.sessionDir, rig.opts.syncExecutable, true);
+        QSignalSpy renamed(&source, &chitra::ICloudSource::albumRenamed);
+        QSignalSpy albums(&source, &chitra::ICloudSource::albumsChanged);
+        QCOMPARE(source.renameAlbum("TRIP", "Rome", "Trip"), 0); // no sidecar, so no capability
+        source.start();
+        QTRY_VERIFY(source.capabilities().albums);
+        QCOMPARE(source.renameAlbum({}, "Rome", "Trip"), 0);
+        QCOMPARE(source.renameAlbum("TRIP", {}, "Trip"), 0);
+        const int first = source.renameAlbum("TRIP", "Rome", "Trip");
+        QVERIFY(first > 0);
+        QTRY_COMPARE(renamed.size(), 1);
+        QCOMPARE(renamed.at(0), (QVariantList{first, true, QString(), "Rome"}));
+        QCOMPARE(albums.size(), 1); // told before the answer
+        QVERIFY(rig.setMode("rename_elsewhere:Holiday"));
+        const int second = source.renameAlbum("INNER", "Nook", ""); // an album without a title has no old one
+        QVERIFY(second > first);
+        QTRY_COMPARE(renamed.size(), 2);
+        QCOMPARE(renamed.at(1), (QVariantList{second, false, QString("renamed_elsewhere"), "Holiday"}));
+        QCOMPARE(rig.commands(), (QList<QJsonObject>{
+            {{"cmd", "album_rename"}, {"id", first}, {"album_id", "TRIP"}, {"title", "Rome"}, {"old_title", "Trip"}},
+            {{"cmd", "album_rename"}, {"id", second}, {"album_id", "INNER"}, {"title", "Nook"}, {"old_title", ""}}}));
+        source.stop();
+    }
+
+    static QString albumTitle(const AlbumRig &rig, const QString &albumId) {
+        for (const QVariant &a : rig.backend->userAlbums())
+            if (a.toMap().value("albumId").toString() == albumId)
+                return a.toMap().value("title").toString();
+        return {};
+    }
+    // Changes the catalog and has the albums read again.
+    static bool syncAlbums(AlbumRig &rig, const QByteArray &sql) {
+        if (!execSql(rig.dbPath(), sql) || !rig.setMode("albums_updated"))
+            return false;
+        rig.backend->refreshNow();
+        return true;
+    }
+
+    // #33: the new name shows while iCloud is still asked, and only a name that can be one is sent.
+    void renamedAlbumShowsItsNameAtOnce() {
+        AlbumRig rig;
+        QVERIFY(rig.start("rename_silent"));
+        QTRY_VERIFY(rig.backend->canAlbums() && rig.backend->userAlbums().size() == 3);
+        rig.backend->openAlbum("icloud", "TRIP");
+        QTRY_COMPARE(rig.shown(), QStringList{"P4"});
+
+        // Not a folder, a Shared Album or one that isn't there; no name, the same one or one too long.
+        for (const char *id : {"FOLD", "SH1", "NONE", ""})
+            rig.backend->renameAlbum(id, "Travel", "Rome");
+        for (const QString &title : {QString(), QString("   "), QString("Trip"), QString(" Trip\t"),
+                                     QString(256, u'x'), QString("Ro\nme")})
+            rig.backend->renameAlbum("TRIP", "Trip", title);
+        QVERIFY(!rig.backend->renamingAlbum());
+        QCOMPARE(albumTitle(rig, "TRIP"), QString("Trip"));
+
+        QSignalSpy pending(rig.backend.get(), &chitra::Backend::renamingAlbumChanged);
+        rig.backend->renameAlbum("TRIP", "Trip", "  Rome \t");
+        QVERIFY(rig.backend->renamingAlbum());
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(albumTitle(rig, "TRIP"), QString("Rome"));
+        QCOMPARE(rig.backend->activeAlbumTitle(), QString("Rome"));
+        rig.backend->renameAlbum("INNER", "Inner", "Nook"); // one at a time
+        rig.backend->deleteAlbum("INNER");
+        QVERIFY(!rig.backend->deletingAlbum());
+        QCOMPARE(albumTitle(rig, "INNER"), QString("Inner"));
+        QTRY_COMPARE(rig.commands().size(), 1);
+        QTest::qWait(100);
+        QCOMPARE(rig.commands().size(), 1);
+        QCOMPARE(rig.commands().first().value("cmd").toString(), QString("album_rename"));
+        QCOMPARE(rig.commands().first().value("album_id").toString(), QString("TRIP"));
+        QCOMPARE(rig.commands().first().value("title").toString(), QString("Rome"));
+        QCOMPARE(rig.commands().first().value("old_title").toString(), QString("Trip"));
+    }
+
+    // #33: once iCloud has it, the Info panel and the way back say the new name too.
+    void renamedAlbumKeepsItsNewName() {
+        AlbumRig rig;
+        QVERIFY(rig.start());
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canAlbums() && rig.backend->userAlbums().size() == 3);
+        rig.backend->openAlbum("icloud", "TRIP");
+        QTRY_COMPARE(rig.shown(), QStringList{"P4"});
+        rig.backend->openAlbum("icloud", "INNER");
+        rig.backend->renameAlbum("TRIP", "Trip", "Rome");
+        QTRY_VERIFY(!rig.backend->renamingAlbum());
+        QTest::qWait(100);
+        QCOMPARE(albumTitle(rig, "TRIP"), QString("Rome"));
+        QCOMPARE(rig.backend->activeAlbumId(), QString("INNER"));
+        rig.backend->goBack(); // it was Trip when it was left
+        QCOMPARE(rig.backend->activeAlbumId(), QString("TRIP"));
+        QCOMPARE(rig.backend->activeAlbumTitle(), QString("Rome"));
+        QTRY_COMPARE(rig.shown(), QStringList{"P4"});
+
+        rig.backend->openViewer(0);
+        chitra::InfoPanel *info = rig.backend->info();
+        info->setOpen(true);
+        const auto inInfo = [&] {
+            return info->details().value("albums").toList().value(0).toMap().value("name").toString();
+        };
+        QTRY_COMPARE(inInfo(), QString("Rome"));
+        rig.backend->renameAlbum("TRIP", "Rome", "Venice");
+        QTRY_COMPARE(inInfo(), QString("Venice"));
+        QVERIFY(rig.backend->viewerOpen());
+        QCOMPARE(rig.backend->errorMessage() + rig.backend->noticeMessage(), QString());
+        QCOMPARE(rig.commands().size(), 2);
+    }
+
+    // #33: a list that was read before the catalog had the new name doesn't bring the old one back.
+    void listReadBeforeARenameKeepsTheNewName() {
+        AlbumRig rig;
+        QVERIFY(rig.start("rename_unwritten"));
+        QTRY_VERIFY(rig.backend->canAlbums() && rig.backend->userAlbums().size() == 3);
+        rig.backend->renameAlbum("TRIP", "Trip", "Rome");
+        QTRY_VERIFY(!rig.backend->renamingAlbum());
+        // The other album's name tells that the list was read.
+        QVERIFY(syncAlbums(rig, "UPDATE albums SET title = 'Inner 2' WHERE album_id = 'INNER';"));
+        QTRY_COMPARE(albumTitle(rig, "INNER"), QString("Inner 2"));
+        QCOMPARE(albumTitle(rig, "TRIP"), QString("Rome"));
+        // A third name is newer than both, and after it the old one is whatever the catalog has.
+        QVERIFY(syncAlbums(rig, "UPDATE albums SET title = 'Holiday' WHERE album_id = 'TRIP';"));
+        QTRY_COMPARE(albumTitle(rig, "TRIP"), QString("Holiday"));
+        QVERIFY(syncAlbums(rig, "UPDATE albums SET title = 'Trip' WHERE album_id = 'TRIP';"));
+        QTRY_COMPARE(albumTitle(rig, "TRIP"), QString("Trip"));
+    }
+
+    // A list read while iCloud is still asked settles what a lost answer leaves: the name it had, if the
+    // catalog got that far, or a newer one, and nothing to report; else the old one.
+    void listReadWhileRenamingSettlesALostAnswer_data() {
+        QTest::addColumn<QString>("listed");
+        QTest::newRow("new-name") << "Rome";
+        QTest::newRow("old-name") << "Trip";
+        QTest::newRow("newer-name") << "Theirs"; // another device's
+    }
+
+    void listReadWhileRenamingSettlesALostAnswer() {
+        QFETCH(QString, listed);
+        const bool kept = listed == "Trip";
+        AlbumRig rig;
+        QVERIFY(rig.start("rename_silent"));
+        QTRY_VERIFY(rig.backend->canAlbums() && rig.backend->userAlbums().size() == 3);
+        rig.backend->renameAlbum("TRIP", "Trip", "Rome");
+        QTRY_COMPARE(rig.commands().size(), 1);
+        QVERIFY(syncAlbums(rig, QByteArray("UPDATE albums SET title = 'Inner 2' WHERE album_id = 'INNER';")
+                                    + "UPDATE albums SET title = '" + listed.toUtf8() + "' WHERE album_id = 'TRIP';"));
+        QTRY_COMPARE(albumTitle(rig, "INNER"), QString("Inner 2"));
+        QCOMPARE(albumTitle(rig, "TRIP"), kept ? QString("Rome") : listed);
+        QVERIFY(rig.backend->renamingAlbum());
+        rig.backend->signOut(false);
+        QTRY_VERIFY(!rig.backend->renamingAlbum());
+        const QString message = kept
+            ? QString("iCloud didn’t confirm renaming “Trip”. Check your albums before trying again.") : QString();
+        QTRY_COMPARE(rig.backend->errorMessage(), message);
+        QTest::qWait(100);
+        QCOMPARE(rig.backend->errorMessage(), message);
+        QCOMPARE(albumTitle(rig, "TRIP"), listed);
+    }
+
+    // The dialog can be open while a sync brings another device's name: the message has the one the user saw.
+    void renamingAnAlbumNamedOtherwiseMeanwhileSaysSo() {
+        AlbumRig rig;
+        QVERIFY(rig.start());
+        QTRY_VERIFY(rig.backend->canAlbums() && rig.backend->userAlbums().size() == 3);
+        QVERIFY(syncAlbums(rig, "UPDATE albums SET title = 'Holiday' WHERE album_id = 'TRIP';"));
+        QTRY_COMPARE(albumTitle(rig, "TRIP"), QString("Holiday"));
+        QVERIFY(rig.setMode("rename_elsewhere:Holiday"));
+        rig.backend->renameAlbum("TRIP", "Trip", "Rome");
+        QTRY_COMPARE(rig.backend->errorMessage(), QString("“Trip” was renamed to “Holiday” on another device."));
+        QCOMPARE(albumTitle(rig, "TRIP"), QString("Holiday"));
+    }
+
+    void albumThatWasNotRenamedSaysWhy_data() {
+        QTest::addColumn<QByteArray>("mode");
+        QTest::addColumn<bool>("signOut");
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QString>("message");
+        const QString failed = "Couldn’t rename “Trip”. Try again.";
+        const QString check = "iCloud didn’t confirm renaming “Trip”. Check your albums before trying again.";
+        QTest::newRow("failed") << QByteArray("rename_fails:album_rename_failed") << false << "Trip" << failed;
+        QTest::newRow("busy") << QByteArray("rename_fails:write_busy") << false << "Trip" << failed;
+        QTest::newRow("command-failed") << QByteArray("rename_raises") << false << "Trip" << failed;
+        QTest::newRow("not-confirmed") << QByteArray("rename_fails:not_confirmed") << false << "Trip" << check;
+        QTest::newRow("sidecar-stops") << QByteArray("rename_exits") << false << "Trip" << check;
+        QTest::newRow("signed-out") << QByteArray("rename_silent") << true << "Trip" << check;
+        QTest::newRow("renamed-elsewhere") << QByteArray("rename_elsewhere:Holiday") << false << "Holiday"
+                                           << "“Trip” was renamed to “Holiday” on another device.";
+    }
+
+    void albumThatWasNotRenamedSaysWhy() {
+        QFETCH(QByteArray, mode);
+        QFETCH(bool, signOut);
+        QFETCH(QString, title);
+        QFETCH(QString, message);
+        AlbumRig rig;
+        QVERIFY(rig.start(mode));
+        QTRY_VERIFY(rig.backend->canAlbums() && rig.backend->userAlbums().size() == 3);
+        rig.backend->openAlbum("icloud", "TRIP");
+        QTRY_COMPARE(rig.shown(), QStringList{"P4"});
+        rig.backend->renameAlbum("TRIP", "Trip", "Rome");
+        QVERIFY(rig.backend->renamingAlbum());
+        QCOMPARE(albumTitle(rig, "TRIP"), QString("Rome"));
+        if (signOut) {
+            QTRY_COMPARE(rig.commands().size(), 1);
+            rig.backend->signOut(false);
+        }
+        QTRY_COMPARE(rig.backend->errorMessage(), message);
+        QVERIFY(!rig.backend->renamingAlbum());
+        QCOMPARE(albumTitle(rig, "TRIP"), title);
+        QCOMPARE(rig.backend->activeAlbumTitle(), title);
+        QTest::qWait(100);
+        QCOMPARE(rig.backend->errorMessage(), message); // it is what stays on screen
+        QCOMPARE(albumTitle(rig, "TRIP"), title);
+        QCOMPARE(rig.commands().size(), 1);
+        QCOMPARE(rig.backend->activeAlbumId(), QString("TRIP"));
+        QCOMPARE(rig.shown(), QStringList{"P4"});
+    }
+
+    // Both names are cut short in the message.
+    void renamingAnAlbumShortensItsLongTitle() {
+        const QString old = QString(79, u'x') + u'…', other = QString(79, u'y') + u'…';
+        for (const auto &[mode, message] : {std::pair{QByteArray("rename_fails:album_rename_failed"),
+                                                      QString("Couldn’t rename “%1”. Try again.").arg(old)},
+                                            std::pair{"rename_elsewhere:" + QByteArray(500, 'y'),
+                                                      QString("“%1” was renamed to “%2” on another device.").arg(old, other)}}) {
+            AlbumRig rig;
+            QVERIFY(rig.start(mode, "UPDATE albums SET title = '" + QByteArray(500, 'x') + "' WHERE album_id = 'TRIP';"));
+            QTRY_VERIFY(rig.backend->canAlbums() && rig.backend->userAlbums().size() == 3);
+            rig.backend->renameAlbum("TRIP", QString(500, u'x'), "Rome");
+            QTRY_COMPARE(rig.backend->errorMessage(), message);
         }
     }
 

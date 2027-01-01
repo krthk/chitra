@@ -101,6 +101,7 @@ are crops made when the library is built (`--demo` has one too), with
 ./bin/qa shot --view deleted --theme both               # Recently Deleted, with a dozen photos moved there
 ./bin/qa shot --view icloud-menu --view sign-out        # the sidebar's iCloud menu, and the Sign Out dialog
 ./bin/qa shot --view delete-album                       # the question before an album is deleted
+./bin/qa shot --view rename-album                       # the dialog that renames an album
 ./bin/qa shot --view app-menu                           # the Chitra menu
 ./bin/qa shot --view preferences                        # the Preferences sheet
 ./bin/qa shot --view search --view search-person --view search-typing --view search-running --view search-no-index  # results by description and by person, how typed words are read, a search under way, and no index yet

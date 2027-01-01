@@ -438,6 +438,7 @@
   "Couldn’t read this album’s photos.": "Couldn’t read this album’s photos.",
   "Couldn’t read this photo.": "Couldn’t read this photo.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.",
+  "Couldn’t rename “%1”. Try again.": "Couldn’t rename “%1”. Try again.",
   "Couldn’t save the file.": "Couldn’t save the file.",
   "Couldn’t save the pasted image.": "Couldn’t save the pasted image.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "Couldn’t save the setting to config.toml. See Diagnostics for details.",
@@ -889,6 +890,9 @@
   },
   "Removes the old library from this computer": "Removes the old library from this computer",
   "Removing the library from this computer…": "Removing the library from this computer…",
+  "Rename": "Rename",
+  "Rename Album": "Rename Album",
+  "Rename Album…": "Rename Album…",
   "Reset": "Reset",
   "Reset %1 to its default": "Reset %1 to its default",
   "Reset to default": "Reset to default",
@@ -1167,6 +1171,7 @@
     "one": "iCloud didn’t confirm removing %Ln photo from “%1”. Check the album before trying again.",
     "other": "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again."
   },
+  "iCloud didn’t confirm renaming “%1”. Check your albums before trying again.": "iCloud didn’t confirm renaming “%1”. Check your albums before trying again.",
   "iCloud didn’t confirm “%1”. Check your albums before trying again.": "iCloud didn’t confirm “%1”. Check your albums before trying again.",
   "iCloud is offline or signed out.": "iCloud is offline or signed out.",
   "iCloud needs attention": "iCloud needs attention",
@@ -1188,6 +1193,7 @@
     "one": "“%1” is full: %Ln photo wasn’t posted.",
     "other": "“%1” is full: %Ln photos weren’t posted."
   },
+  "“%1” was renamed to “%2” on another device.": "“%1” was renamed to “%2” on another device.",
   "→ All Photos": "→ All Photos",
   "→ Days": "→ Days",
   "→ Months": "→ Months",

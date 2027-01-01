@@ -2055,7 +2055,7 @@ serve(auth_resume=resume, sync_start=sync_start)
         QTRY_COMPARE(ui.root->size().toSize(), size);
         const QList<std::pair<QString, int>> dialogs = { // and how many buttons it has
             {"signInDialog", 2}, {"twoFactorDialog", 2}, {"accountDialog", 2}, {"uploadConfirmDialog", 2},
-            {"deleteDialog", 3}, {"deleteAlbumDialog", 2}, {"removePostsDialog", 2}, {"goToDateDialog", 2}, {"aboutDialog", 1}};
+            {"deleteDialog", 3}, {"deleteAlbumDialog", 2}, {"renameAlbumDialog", 2}, {"removePostsDialog", 2}, {"goToDateDialog", 2}, {"aboutDialog", 1}};
         ui.window->findChild<QObject *>("deleteDialog")->setProperty("albumId", "TRIP"); // offers Remove from Album
         const QStringList catalogs = QDir(":/i18n").entryList({"*.json"});
         QVERIFY(catalogs.size() > 10);
@@ -2142,7 +2142,7 @@ serve(auth_resume=resume, sync_start=sync_start)
             {"menu", [](UiHarness &ui) { QMetaObject::invokeMethod(ui.window, "toggleApplicationMenu", Q_ARG(QVariant, false)); },
                      call("applicationMenu", "close"), shows("applicationMenu")}};
         for (const char *name : {"help", "signInDialog", "twoFactorDialog", "accountDialog", "deleteDialog", "deleteAlbumDialog",
-                                 "debugDialog", "preferencesDialog", "signOutDialog", "goToDateDialog", "aboutDialog"})
+                                 "renameAlbumDialog", "debugDialog", "preferencesDialog", "signOutDialog", "goToDateDialog", "aboutDialog"})
             places << Place{name, call(name, "open"), call(name, "close"), shows(name)};
 
         const auto texts = [](UiHarness &ui) {
@@ -2298,6 +2298,7 @@ serve(auth_resume=resume, sync_start=sync_start)
             {"uploadConfirmDialog", "uploadConfirmSheetLoader", "uploadConfirmAddButton"},
             {"deleteDialog", "deleteSheetLoader", "deleteCancelButton"},
             {"deleteAlbumDialog", "deleteAlbumSheetLoader", "deleteAlbumCancelButton"},
+            {"renameAlbumDialog", "renameAlbumSheetLoader", "renameAlbumName"},
             {"removePostsDialog", "removePostsSheetLoader", "removePostsCancelButton"},
             {"debugDialog", "debugSheetLoader", "debugLog"},
         };

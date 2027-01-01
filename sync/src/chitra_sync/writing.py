@@ -30,8 +30,8 @@ from .shared_album_writes import (
 )
 from .writes import (
     ALBUM_ADD_BATCH, ALBUM_REMOVE_BATCH, ASSET_WRITE_BATCH, ATOMIC_ERROR, NOT_ACKNOWLEDGED, RETRYABLE_RECORD_ERRORS,
-    UNAVAILABLE, NotConfirmed, WritesUnavailable, add_batch_to_album, album_title_ok, busy_code, create_album,
-    delete_album, remove_batch_from_album, update_assets,
+    UNAVAILABLE, NotConfirmed, RenamedElsewhere, WritesUnavailable, add_batch_to_album, album_title_ok, busy_code,
+    create_album, delete_album, remove_batch_from_album, rename_album, update_assets,
 )
 
 ASSET_WRITE_MAX = 500  # photos one set_favorite or delete_asset takes; the UI offers no more
@@ -476,7 +476,7 @@ class CloudKitWriting:
         reply = {"event": "album_deleted", "id": msg.get("id"), "album_id": album_id}
         # Adds, removals and deletes take turns: photos may be on their way into this very album.
         self._album_delete_thread = self._accept_write(  # shutdown() waits for it
-            reply, {}, _name_ok(album_id), "canAlbums", ("_album_delete_busy", "_album_add_busy"),
+            reply, {}, _name_ok(album_id), "canAlbums", ("_album_delete_busy", "_album_add_busy", "_album_rename_busy"),
             "chitra-album-delete", self._write_album_delete, takes_it=self.db.upload_album) or self._album_delete_thread
 
     def _write_album_delete(self, reply: dict[str, Any]) -> None:
@@ -507,6 +507,55 @@ class CloudKitWriting:
             with self._favorite_lock:
                 self._album_delete_busy = False
             recording.timed("icloud_write", began, kind="album_delete", n=1, done=int(result["ok"]),
+                            failed=int(not result["ok"]), error=result.get("code"))
+            self._emit(result)
+
+    def _start_album_rename(self, msg: dict[str, Any]) -> None:
+        album_id, title, old_title = msg.get("album_id"), msg.get("title"), msg.get("old_title")
+        reply = {"event": "album_renamed", "id": msg.get("id"), "album_id": album_id, "title": title}
+        # Photos may come and go meanwhile: that doesn't touch the album's own record.
+        self._album_rename_thread = self._accept_write(  # shutdown() waits for it
+            reply, {}, _name_ok(album_id) and album_title_ok(title) and isinstance(old_title, str), "canAlbums",
+            ("_album_rename_busy", "_album_delete_busy"), "chitra-album-rename", self._write_album_rename, old_title,
+            takes_it=self.db.upload_album) or self._album_rename_thread
+
+    def _write_album_rename(self, reply: dict[str, Any], old_title: str) -> None:
+        """Rename a user album in iCloud, then in the catalog. If it was renamed elsewhere since the user
+        saw it, that name stays, and the catalog and the answer have it, or a newer one a sync brought."""
+        result = {**reply, "ok": False, "code": "album_rename_failed"}
+        session = self._current_session()  # before any request
+        api = session[0]
+        began = recording.clock()
+
+        try:
+            before = self.db.album_title(reply["album_id"])
+            elsewhere = False
+            # What is known of iCloud is the answer, whatever comes of the catalog.
+            try:
+                stale_tag = rename_album(self._library_to_write_to(), reply["album_id"], reply["title"], old_title,
+                                         authorize=lambda: self._may_write(api, "canAlbums"))
+                title, result["code"] = reply["title"], "not_confirmed"
+            except RenamedElsewhere as exc:
+                self._log("Album rename: the album was renamed elsewhere; it keeps that name")
+                elsewhere, title, stale_tag = True, exc.title, ""
+                result.update(code="renamed_elsewhere", title=title)
+            if self._retired:  # signed out meanwhile: this catalog is someone else's now
+                return
+            title = self.db.rename_album(reply["album_id"], title, before, stale_tag)
+            self._emit({"event": "albums_updated"})
+            result = {**result, "title": title} if elsewhere else {**reply, "ok": True}
+        except NotConfirmed as exc:
+            result["code"] = "not_confirmed"
+            if isinstance(exc.__cause__, Exception):
+                self._report_refused(session, exc.__cause__)
+            self._log(f"Album rename not confirmed: {exc}")
+        except Exception as exc:
+            self._report_refused(session, exc)
+            self._log(f"Album rename failed: {exc}")
+        finally:
+            with self._favorite_lock:
+                self._album_rename_busy = False
+            recording.timed("icloud_write", began, kind="album_rename", n=1, done=int(result["ok"]),
                             failed=int(not result["ok"]), error=result.get("code"))
             self._emit(result)
 

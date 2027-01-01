@@ -102,6 +102,14 @@ place if it was open; Back and Forward skip an album that isn't in the list. If 
 the user signs out before the answer, the message says to check. The sidecar keeps a stale listing from
 [bringing it back](../sync-protocol.md#deleting-an-album-v24).
 
+## Renaming an album
+
+**Rename Album…** in the same menu asks for the name in `RenameAlbumSheet.qml`, and `Backend::renameAlbum()` sends one
+`album_rename` (#33) with the name the user saw, so that a rename made elsewhere since isn't overwritten. The new name
+shows at once. `showRenamedAlbum()` keeps it over album lists read before the catalog had it, and puts the old one back,
+with a message, if iCloud turns it down or doesn't confirm it. One album is renamed or deleted at a time.
+What the sidecar writes is in the [protocol](../sync-protocol.md#renaming-an-album-v33).
+
 ## Removing photos from an album
 
 `AlbumRemoval` (`src/albumremoval.*`) takes photos out of the open album (Q69). It keeps the ids, the album and its

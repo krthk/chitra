@@ -49,7 +49,7 @@ An Omarchy, Hyprland, or Linux desktop user whose photos come from an iPhone and
 | J1 | **See it:** fast browsing and viewing | Grid, Years/Months/Days views, timeline rail, viewer zoom/pan, video & Live Photos, info panel, slideshow | Justified grid, compare edited vs original |
 | J2 | **Find it:** get to any photo in seconds | Search by description, person, place, date, camera and the text in photos; People, Places, Media Types, go to date, albums, Shared Albums, Shared Library | Better ranking in large libraries |
 | J3 | **Grab it:** get photos into other apps | Copy, drag, export (JPEG, PNG, TIFF, PDF, original), Open with…, command line and MCP server | — |
-| J4 | **Tidy it:** changes that sync with iCloud | Favorite and delete (to Recently Deleted), one or many at a time; create and delete albums, add and remove photos, post to Shared Albums; a read-only Recently Deleted view. All behind the write switch | Hide, restore from Recently Deleted, rename albums |
+| J4 | **Tidy it:** changes that sync with iCloud | Favorite and delete (to Recently Deleted), one or many at a time; create, rename and delete albums, add and remove photos, post to Shared Albums; a read-only Recently Deleted view. All behind the write switch | Hide, restore from Recently Deleted |
 | J5 | **Keep it:** your library survives on disk | Optimize Storage cache, mass-delete guard | Download Originals mode, export the whole library |
 | J6 | **Add to it:** get files into iCloud | Drop, paste or import files into the library, an album or a Shared Album | Upload from the file manager (low priority) |
 
@@ -356,8 +356,8 @@ in the first release.
   (F2.5) and images dragged out of a web page (for now). The file-manager entry (Q8)
   and `chitra import` follow single instance (#8) and the CLI (#18).
 - **Albums.** Adding uploads to an album and creating an album from a drop come
-  forward from Q15 for this feature (Q54: also for photos already in the library). Renaming albums and removing photos from
-  them keep Q15's timing (Q63: deleting is in). Shared albums and album folders refuse drops and say why.
+  forward from Q15 for this feature (Q54: also for photos already in the library). Renaming albums (#33), deleting
+  them (Q63) and removing photos from them (Q69) came later. Shared albums and album folders refuse drops and say why.
 - **Instant, with undo.** Photos appear at once at their capture date with an
   upload badge, using thumbnails made from the local file. After upload, the local
   bytes fill the cache under the new record, so nothing downloads again. Ordinary
@@ -593,7 +593,7 @@ album. It is offered only while iCloud takes album changes, for photos of your P
 500 at a time, and nothing is sent before an album or Create is chosen; no album is highlighted
 until you type or press an arrow key, so `A` then `Enter` adds nothing. Dragging photos onto a sidebar album
 adds them too (2026-12-25, #574). Not chosen, or later: an Undo window and a submenu of albums. Renaming
-albums stays with Q15 (#33); Q63 adds deleting them, and Q69 removing photos from them. A Shared Library photo goes in only if
+albums came with Q15 (#33); Q63 adds deleting them, and Q69 removing photos from them. A Shared Library photo goes in only if
 iCloud has a record of it in the Personal zone, which recent ones may lack; the rest are left out and counted (#684).
 
 **Q55. Do unquoted words count in the text of photos (#594)?** ✅ **Decided (2026-12-24):** Yes, when
@@ -649,7 +649,7 @@ account) still asks. All text in the app follows the [rules for it](../AGENTS.md
 **Delete Album…** in the right-click menu of an album in My Albums, always with a confirmation in which
 Cancel has the focus. The photos stay in the library, and there is no Undo. Not included: folders, which
 hold other albums; Shared Albums, because deleting one removes its photos for everyone in it. Renaming
-albums stays with #33; Q69 adds removing photos from them.
+albums came with #33; Q69 adds removing photos from them.
 
 **Q64. May Chitra keep a record of how it is used, for an agent to find slow spots and bugs (#691, #692, #693, #694)?**
 ✅ **Decided (2026-12-25):** Yes, off by default, kept only on the computer, and sent nowhere. The owner turns it on for their own

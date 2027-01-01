@@ -295,6 +295,34 @@ for line in sys.stdin:
             db.delete_album(message["album_id"])
             emit({"event": "albums_updated"})
             emit({**reply, "ok": True})
+    elif command == "album_rename":
+        # Like the real one: renamed in the catalog (and announced) before the answer. "rename_exits"
+        # crashes before it; "rename_fails:<code>" turns it down; "rename_raises" fails as a command;
+        # "rename_silent" never answers; "rename_elsewhere:<title>" finds that name in iCloud instead;
+        # "rename_unwritten" answers ok with the catalog as it was, as a list read before the rename has it.
+        log(message)
+        mode_file = script.with_suffix(".mode")
+        mode = mode_file.read_text().strip() if mode_file.exists() else ""
+        if mode == "rename_exits":
+            mode_file.unlink()
+            sys.exit(3)
+        reply = {"event": "album_renamed", "id": message["id"], "album_id": message["album_id"],
+                 "title": message["title"]}
+        if mode.startswith("rename_fails:"):
+            emit({**reply, "ok": False, "code": mode.partition(":")[2]})
+        elif mode == "rename_raises":  # as the hub answers a command that raised before it was sent
+            emit({"event": "error", "id": message["id"], "code": "command_failed",
+                  "message": "album_rename failed: TypeError"})
+        elif mode.startswith("rename_elsewhere:"):
+            title = db.rename_album(message["album_id"], mode.partition(":")[2], db.album_title(message["album_id"]), "")
+            emit({"event": "albums_updated"})
+            emit({**reply, "ok": False, "code": "renamed_elsewhere", "title": title})
+        elif mode == "rename_unwritten":
+            emit({**reply, "ok": True})
+        elif mode != "rename_silent":
+            db.rename_album(message["album_id"], message["title"], db.album_title(message["album_id"]), "")
+            emit({"event": "albums_updated"})
+            emit({**reply, "ok": True})
     elif command in ("album_remove", "shared_album_remove"):
         # Like the real one: out of the catalog's album (and announced) before the answer.
         # "remove_fails:<code>,<code>..." fails the last photos with these codes, one each;

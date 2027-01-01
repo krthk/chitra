@@ -780,8 +780,10 @@ void Backend::initialize(bool autoStartICloud) {
         reloadCatalog(ReloadKind::Verify);
     });
     connect(m_icloudSource.get(), &ICloudSource::albumDeleted, this, &Backend::onAlbumDeleted);
+    connect(m_icloudSource.get(), &ICloudSource::albumRenamed, this, &Backend::onAlbumRenamed);
     connect(m_icloudSource.get(), &ICloudSource::commandFailed, this, [this](int requestId, const QString &) {
         onAlbumDeleted(requestId, {}, false, QStringLiteral("album_delete_failed")); // nothing was sent
+        onAlbumRenamed(requestId, false, QStringLiteral("album_rename_failed"), {});
     });
     connect(m_icloudSource.get(), &ICloudSource::capabilitiesChanged, this, &Backend::capabilitiesChanged);
     connect(m_icloudSource.get(), &ICloudSource::debugLogLine, this, &Backend::appendDebugLog);
@@ -793,6 +795,7 @@ void Backend::initialize(bool autoStartICloud) {
         failPendingTransfers();
         m_burst->endPeek();
         onAlbumDeleted(m_albumDeletion, {}, false, QStringLiteral("not_confirmed"));
+        onAlbumRenamed(m_albumRenaming, false, QStringLiteral("not_confirmed"), {});
     });
     connect(m_icloudSource.get(), &ICloudSource::libraryCleared, this, &Backend::onLibraryCleared);
     connect(m_icloudSource.get(), &ICloudSource::deletionsHeld, this, [this](int count, int revision, bool notify) {
@@ -1508,6 +1511,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         const QStringList before = names(m_albums);
         m_albums = std::move(msg.albums);
         dropDeletedAlbums(); // this read may have begun before the deletion
+        showRenamedAlbum();
         if (m_info)
             m_info->albumsCounted();
         if (m_search && names(m_albums) != before)
@@ -2576,7 +2580,7 @@ bool Backend::sharedAlbumOpen() const {
 
 void Backend::deleteAlbum(const QString &albumId) {
     const AlbumInfo &album = findAlbum(albumId, QStringLiteral("icloud"));
-    if (deletingAlbum() || !m_icloudSource || album.kind != QLatin1String("album"))
+    if (deletingAlbum() || renamingAlbum() || !m_icloudSource || album.kind != QLatin1String("album"))
         return;
     m_albumDeletion = m_icloudSource->deleteAlbum(albumId);
     if (!deletingAlbum())
@@ -2612,6 +2616,64 @@ void Backend::dropDeletedAlbums() {
     m_albums.removeIf([this](const AlbumInfo &a) {
         return a.sourceId == QLatin1String("icloud") && m_deletedAlbums.contains(a.albumId);
     });
+}
+
+void Backend::renameAlbum(const QString &albumId, const QString &seenTitle, const QString &newTitle) {
+    const AlbumInfo &album = findAlbum(albumId, QStringLiteral("icloud"));
+    const QString title = newTitle.trimmed();
+    if (deletingAlbum() || renamingAlbum() || !m_icloudSource || album.kind != QLatin1String("album")
+        || title == album.title || !AlbumProposal::titleProblem(title).isEmpty())
+        return;
+    m_albumRenaming = m_icloudSource->renameAlbum(albumId, title, seenTitle);
+    if (!renamingAlbum())
+        return;
+    m_renamedAlbum = {albumId, album.title, title, shortAlbumTitle(titleOf(seenTitle))};
+    showRenamedAlbum();
+    rebuildAlbumsLists();
+    emit renamingAlbumChanged();
+}
+
+void Backend::onAlbumRenamed(int requestId, bool ok, const QString &code, const QString &title) {
+    if (!renamingAlbum() || requestId != m_albumRenaming)
+        return;
+    m_albumRenaming = 0;
+    const auto [albumId, from, to, name] = m_renamedAlbum;
+    const bool elsewhere = code == QLatin1String("renamed_elsewhere");
+    if (!ok && (elsewhere || from != to)) { // else a sync brought this or a newer name before the answer
+        const QString now = elsewhere ? title : from;
+        for (AlbumInfo &a : m_albums) {
+            if (a.sourceId == QLatin1String("icloud") && a.albumId == albumId && a.title == to)
+                a.title = now;
+        }
+        m_renamedAlbum = {albumId, from, now, {}};
+        rebuildAlbumsLists();
+        const QString problem = elsewhere
+            ? tr("“%1” was renamed to “%2” on another device.").arg(name, shortAlbumTitle(titleOf(title)))
+            : code == QLatin1String("not_confirmed")
+            ? tr("iCloud didn’t confirm renaming “%1”. Check your albums before trying again.").arg(name)
+            : tr("Couldn’t rename “%1”. Try again.").arg(name);
+        // After what else is said about a sidecar that stopped, which would replace it.
+        post([this, problem] { setError(problem); });
+    }
+    emit renamingAlbumChanged();
+    if (m_search && (ok || elsewhere))
+        m_search->catalogChanged(); // the list had the name before the catalog did
+}
+
+// The name an album gets shows before the catalog has it, and a list that was read before then doesn't
+// bring the old one back. The first list that no longer has the old one settles it.
+void Backend::showRenamedAlbum() {
+    for (AlbumInfo &a : m_albums) {
+        if (a.sourceId != QLatin1String("icloud") || a.albumId != m_renamedAlbum.albumId)
+            continue;
+        if (a.title == m_renamedAlbum.from)
+            a.title = m_renamedAlbum.to;
+        else if (renamingAlbum())
+            m_renamedAlbum.from = m_renamedAlbum.to = a.title; // newer than the old one: nothing to go back to
+        else
+            m_renamedAlbum = {};
+        return;
+    }
 }
 
 int Backend::cacheLimitGb() const {
@@ -6914,7 +6976,9 @@ void Backend::restoreNav(const NavEntry &target, const NavEntry &leaving) {
         p.viewer = target.viewer;
 
     if (!target.sameView(leaving)) {
-        applyGridView(target.view, target.sourceId, target.albumSourceId, target.albumId, target.albumTitle, target.search);
+        const AlbumInfo &album = findAlbum(target.albumId, target.albumSourceId); // it may have been renamed since
+        applyGridView(target.view, target.sourceId, target.albumSourceId, target.albumId,
+                      album.albumId.isEmpty() ? target.albumTitle : album.title, target.search);
         if (target.view == QLatin1String("people") && people()->isOutdated())
             people()->refresh();
         m_navPending = p;

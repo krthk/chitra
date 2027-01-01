@@ -508,6 +508,7 @@
   "Couldn’t read this album’s photos.": "Impossible de lire les photos de cet album.",
   "Couldn’t read this photo.": "Impossible de lire cette photo.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "Impossible de supprimer toute la photothèque de cet ordinateur. Chitra réessaiera au prochain démarrage.",
+  "Couldn’t rename “%1”. Try again.": "Impossible de renommer « %1 ». Réessayez.",
   "Couldn’t save the file.": "Impossible d’enregistrer le fichier.",
   "Couldn’t save the pasted image.": "Impossible d’enregistrer l’image collée.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "Impossible d’enregistrer le réglage dans config.toml. Diagnostics (D) fournit plus de détails.",
@@ -993,6 +994,9 @@
   },
   "Removes the old library from this computer": "Supprime l’ancienne photothèque de cet ordinateur",
   "Removing the library from this computer…": "Suppression de la photothèque de cet ordinateur…",
+  "Rename": "Renommer",
+  "Rename Album": "Renommer l’album",
+  "Rename Album…": "Renommer l’album…",
   "Reset": "Réinitialiser",
   "Reset %1 to its default": "Réinitialiser %1 par défaut",
   "Reset to default": "Rétablir la valeur par défaut",
@@ -1282,6 +1286,7 @@
     "many": "iCloud n’a pas confirmé le retrait de %Ln de photos de « %1 ». Vérifiez l’album avant de réessayer.",
     "other": "iCloud n’a pas confirmé le retrait de %Ln photos de « %1 ». Vérifiez l’album avant de réessayer."
   },
+  "iCloud didn’t confirm renaming “%1”. Check your albums before trying again.": "iCloud n’a pas confirmé le changement de nom de « %1 ». Vérifiez vos albums avant de réessayer.",
   "iCloud didn’t confirm “%1”. Check your albums before trying again.": "iCloud n’a pas confirmé « %1 ». Vérifiez vos albums avant de réessayer.",
   "iCloud is offline or signed out.": "iCloud est hors ligne ou déconnecté.",
   "iCloud needs attention": "iCloud requiert votre attention",
@@ -1305,6 +1310,7 @@
     "many": "« %1 » est plein : %Ln de photos n’ont pas été publiées.",
     "other": "« %1 » est plein : %Ln photos n’ont pas été publiées."
   },
+  "“%1” was renamed to “%2” on another device.": "« %1 » a été renommé en « %2 » sur un autre appareil.",
   "→ All Photos": "→ Toutes les photos",
   "→ Days": "→ Jours",
   "→ Months": "→ Mois",
