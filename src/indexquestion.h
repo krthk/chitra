@@ -54,12 +54,14 @@ public:
     // Stops the one before. `background`: nobody waits for the answer.
     void ask(const indexworker::Command &command, bool background = false);
     void stop();                                   // no answer will come from it
+    void kill();                                   // the same, for one that may hang: with every process of it
 
 signals:
     void answered(const QByteArray &json);
     void failed(chitra::IndexProblem problem, const QString &detail);
 
 private:
+    QProcess *letGo();
     void finished();
 
     QProcess *m_worker = nullptr; // let go of when it is told to stop

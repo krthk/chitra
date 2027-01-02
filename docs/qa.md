@@ -108,6 +108,7 @@ are crops made when the library is built (`--demo` has one too), with
 ./bin/qa shot --view search --view search-person --view search-typing --view search-running --view search-no-index  # results by description and by person, how typed words are read, a search under way, and no index yet
 ./bin/qa shot --view search-shelf --view search-dates --theme both  # the shelf under the search field, and its date picker
 ./bin/qa shot --view search-partial --theme both          # words in quotes: the exact photos, then Partial matches
+./bin/qa shot --view preferences-downloading --view preferences-ready --view preferences-failed  # More accurate search: its model downloads, is there, or couldn't be had
 ./bin/qa shot --view search-best --view search-unclear --theme both       # checked matches: Best matches and More, and when none is clear
 ./bin/qa shot --view similar-menu --view similar        # Find Similar Photos in a photo's menu, and what it finds
 ./bin/qa shot --view index-setup --view index-more --view index-progress  # setting up search, looking at more photos, and how far it is

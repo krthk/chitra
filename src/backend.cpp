@@ -58,6 +58,7 @@
 #include "peoplecontroller.h"
 #include "portalrequest.h"
 #include "previewpreparation.h"
+#include "readerjob.h"
 #include "recorder.h"
 #include "searchcontroller.h"
 #include "townnames.h"
@@ -189,6 +190,8 @@ Backend::~Backend() {
         m_icloudSource.reset();
     }
     m_ioPool.waitForDone();
+    removeUnwantedModel(); // the switch was just turned off: that is saved now, and nobody will hear of it
+    m_readerJob.reset(); // ends a download, which the next start goes on with; waits for that deletion
     m_viewportPool.waitForDone();
     m_exportPool.waitForDone();
     m_settings.reset(); // saves what is still unsaved
@@ -249,6 +252,7 @@ void Backend::initialize(bool autoStartICloud) {
     m_config = m_opts.configPath.isEmpty() ? config::resolve(QString())
                                            : config::load(m_opts.configPath, iniPath);
     m_icloudWrites = m_config.value(QStringLiteral("icloud.writes")).toBool();
+    m_checks = m_config.value(QStringLiteral("search.check")).toBool();
     m_autoIndex = std::make_unique<AutoIndex>(AutoIndex::Host{
         IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, [this] { return indexJob(); },
         // Not while signing in again: that may fail, and it hears when it doesn't.
@@ -1575,8 +1579,10 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         m_snapshotComplete = true;
         rebuildSummariesIfActive();
         resolveNavPending(true);
-        if (!std::exchange(m_autoIndexStarted, true))
+        if (!std::exchange(m_autoIndexStarted, true)) {
             updateAutoIndex(); // not before: nothing competes with the first photos on screen
+            updateChecking(/*turnedOffHere=*/false, /*atStart=*/true);
+        }
         if (!msg.consistent)
             m_pendingReload = ReloadKind::Verify;
         reconcileFavoriteWrite();
@@ -3052,7 +3058,12 @@ SearchController *Backend::search() {
         connect(m_search.get(), &SearchController::emptied, this, &Backend::endSearch);
         connect(m_search.get(), &SearchController::resultChanged, this, [this] { doubtIndex(m_search->problem()); });
         connect(m_search.get(), &SearchController::logged, this, &Backend::appendDebugLog);
+        connect(m_search.get(), &SearchController::checkingStopped, this, [this] {
+            if (m_readerJob)
+                m_readerJob->checkingStopped();
+        }, Qt::QueuedConnection); // it ends the checker, which may be what says so
         QQmlEngine::setObjectOwnership(m_search.get(), QQmlEngine::CppOwnership);
+        m_search->setChecking(m_readerJob && m_readerJob->isReady());
         emit searchCreated();
     }
     return m_search.get();
@@ -3097,6 +3108,8 @@ IndexJob *Backend::indexJob() {
                 m_people->refresh(); // also for Esc from one of them
             if (m_search)
                 m_search->indexChanged(); // the shelf's people
+            if (m_readerJob)
+                m_readerJob->indexChanged();
             forgetInfo();
             // The covers of Years and Months on screen stay; the next to be made have the new scores.
             m_hasIndex = true; // it may have made one
@@ -3118,6 +3131,47 @@ QObject *Backend::autoIndexObject() const {
 void Backend::updateAutoIndex() {
     if (m_autoIndexStarted && m_opts.autoIndex && !m_opts.demo)
         m_autoIndex->setMode(m_config.value(QStringLiteral("search.index")).toString());
+}
+
+ReaderJob *Backend::readerJob() {
+    if (!m_readerJob) {
+        const QString compatible = QStringLiteral("search/check_compatible"); // so that Preferences opens with its row, or without
+        m_readerJob = std::make_unique<ReaderJob>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo},
+                                                  m_opts.reader, m_opts.powerSupplies, m_settings->value(compatible).toBool());
+        connect(m_readerJob.get(), &ReaderJob::compatibleChanged, this,
+                [this, compatible] { m_settings->setValue(compatible, m_readerJob->isCompatible()); });
+        connect(m_readerJob.get(), &ReaderJob::logged, this, &Backend::appendDebugLog);
+        connect(m_readerJob.get(), &ReaderJob::readyChanged, this, [this] {
+            if (m_search) // else search() asks
+                m_search->setChecking(m_readerJob->isReady());
+        });
+        QQmlEngine::setObjectOwnership(m_readerJob.get(), QQmlEngine::CppOwnership);
+    }
+    return m_readerJob.get();
+}
+
+QObject *Backend::readerJobObject() {
+    return readerJob();
+}
+
+// Follows search.check. Off, as it is by default, nothing is made or looked for.
+void Backend::updateChecking(bool turnedOffHere, bool atStart) {
+    const bool on = m_config.value(QStringLiteral("search.check")).toBool();
+    if (m_opts.reader == Options::Reader::Never || (!on && !m_checks))
+        return;
+    m_checks = on;
+    m_modelUnwanted = turnedOffHere && !on;
+    if (!on || m_autoIndexStarted) // else once the first photos are on screen
+        readerJob()->setOn(on, atStart);
+}
+
+// The model is a download of 4.3 GB. It is deleted only when the switch was turned off in Preferences, as config.toml may read
+// as off for a moment; and only once that is saved, or the next start would download it again.
+void Backend::removeUnwantedModel() {
+    if (m_modelUnwanted && m_configWriter && !m_configWriter->hasPending()) {
+        m_modelUnwanted = false;
+        readerJob()->removeModel();
+    }
 }
 
 // Someone looks for what the index doesn't have, although there was nothing left to do for it.
@@ -6700,6 +6754,7 @@ void Backend::saveSetting(const QString &id, const QVariant &value) {
     m_config.values.insert(id, value.isNull() ? config::find(id)->defaultValue : value);
     emit settingsChanged();
     updateAutoIndex();
+    updateChecking(/*turnedOffHere=*/id == QLatin1String("search.check"));
     if (!m_configWriter)
         return;
     m_configWriter->set(id, value);
@@ -6720,6 +6775,7 @@ void Backend::saveSetting(const QString &id, const QVariant &value) {
                 return;
             }
             settleSaveProblem();
+            removeUnwantedModel();
             // Read the file again once saved: a read this change discarded may have carried
             // an edit made on disk meanwhile, and an unchanged file sends no new event.
             m_configDebounce.start();
@@ -6752,6 +6808,7 @@ void Backend::reloadConfig() {
             settleSaveProblem(); // a reload saves what was waiting, once the file is fixed
             if (m_configGeneration == generation)
                 applyConfig(values);
+            removeUnwantedModel();
         });
     });
 }
@@ -6770,6 +6827,7 @@ void Backend::applyConfig(const config::Values &values) {
     if (changed)
         emit settingsChanged();
     updateAutoIndex();
+    updateChecking();
     if (m_icloudSource)
         m_icloudSource->setWorkAfterClose(m_config.value(QStringLiteral("icloud.work_after_close")).toBool());
     m_cacheLimitUnknown = false;

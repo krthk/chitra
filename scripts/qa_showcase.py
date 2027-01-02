@@ -87,13 +87,16 @@ VIEW_PRESETS: dict[str, dict] = {
     "deletions": {"keys": "", "delay_ms": 1400, "info_open": False, "held_deletions": 12},
     "diagnostics": {"keys": "D", "delay_ms": 1200, "info_open": False},
     "shortcuts": {"keys": "?", "delay_ms": 1200, "info_open": False},
-    "preferences": {"keys": "Ctrl+,", "delay_ms": 1200, "info_open": False},
     # A sidebar view no key opens: "view" names it, and the library gets photos to show there.
     "deleted": {"keys": "", "delay_ms": 1400, "info_open": False, "view": "deleted", "recently_deleted": True},
     # Popups no key opens: "open" is the objectName.
     "icloud-menu": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "syncDetailsPopup"},
     "app-menu": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "applicationMenu"},
-    "preferences": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "preferencesDialog"},
+    "preferences": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "preferencesDialog", "reader": "off"},
+    # Its Search section, with best matches checked (#994): while the model for it downloads, and once it is there, and when it couldn't be had.
+    "preferences-downloading": {"keys": "Ctrl+, Down Down", "delay_ms": 2600, "info_open": False, "reader": "downloading"},
+    "preferences-ready": {"keys": "Ctrl+, Down Down", "delay_ms": 2600, "info_open": False, "reader": "ready"},
+    "preferences-failed": {"keys": "Ctrl+, Down Down", "delay_ms": 2600, "info_open": False, "reader": "failed"},
     "sign-out": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "signOutDialog"},
     "delete-album": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "deleteAlbumDialog",
                      "open_with": {"albumTitle": "Nordic Coast"}},
@@ -1003,6 +1006,30 @@ def stage_index(root: Path, session: Path, status: dict) -> dict[str, str]:
     return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"'}
 
 
+def stage_reader(root: Path, session: Path, state: str) -> dict[str, str]:
+    """A computer that can check photos, whatever this one can, with the setting "off", or on with the model "downloading", "ready" or "failed"."""
+    worker = session / "index-worker"
+    worker.mkdir(exist_ok=True)
+    (worker / "reader-status.json").write_text(json.dumps(
+        {"usable": True, "ready": state == "ready", "missing_bytes": 0 if state == "ready" else 4266562966, "runtime_downloaded": True}))
+    if state == "ready":
+        model = session / "data/chitra/models/qwen3-vl-reranker-2b/revision"
+        model.mkdir(parents=True, exist_ok=True)
+        (model / "ready.json").write_text("{}")
+    (worker / "reader-get.json").write_text(json.dumps({"lines": [
+        {"event": "download", "done_bytes": 1240000000, "total_bytes": 4266562966}, *(
+            [{"error": {"code": "download_failed", "message": "no network"}}] if state == "failed" else [])],
+        "exit": 13 if state == "failed" else 0}))
+    if state == "downloading":
+        (worker / "hold-reader").touch()
+    if state != "off":
+        config = session / "config/chitra/config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        with config.open("a") as settings:
+            settings.write("\n[search]\ncheck = true\n")
+    return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"'}
+
+
 def stage_people(root: Path, session: Path, found: tuple[int, ...] | None = None) -> dict[str, str]:
     """Name eight people, whose faces are painted portraits (fixtures/portraits: the CC0 pack has no
     faces fit for it), with an image index of the photos they are in. ``found``: those of the first one."""
@@ -1202,6 +1229,8 @@ def capture_shot(
             env.update(stage_covers(root, session))
         if preset.get("index"):
             env.update(stage_index(root, session, preset["index"]))
+        if preset.get("reader"):
+            env.update(stage_reader(root, session, preset["reader"]))
         if preset.get("auto_index"):
             env["CHITRA_SEARCH_INDEX"] = "auto"
         if preset.get("activity"):

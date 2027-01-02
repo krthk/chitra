@@ -82,6 +82,12 @@ Item {
                     "manual": qsTr("Manual")
                 }
             },
+            "search.check": {
+                section: "search",
+                title: qsTr("More accurate search"),
+                help: qsTr("Uses a larger model to give better search results. Downloads 4.3 GB."),
+                job: backend.readerJob // whether it works on this computer (else no row, unless it is on), and how far it is
+            },
             "diagnostics.record": {
                 section: "diagnostics",
                 title: qsTr("Record how Chitra performs"),
@@ -120,6 +126,8 @@ Item {
         for (const section of sectionIds)
             rows[section] = Object.keys(presentation).filter(id => presentation[id].section === section && known.includes(id))
         rowIds = rows
+        if (visible)
+            backend.readerJob.look()
     }
 
     // Whether a setting is at its default. Without a default (Auto), unset or not a positive
@@ -208,7 +216,12 @@ Item {
     // What went wrong with config.toml, shown in the footer until the sheet closes,
     // "Open config file" is tried again, or a setting that couldn't be saved has been.
     property string problem: ""
-    onVisibleChanged: if (!visible) problem = ""
+    onVisibleChanged: {
+        if (visible)
+            backend.readerJob.look()
+        else
+            problem = ""
+    }
     Connections {
         target: backend
         // One that comes while the sheet is closed isn't kept for the next time it opens.
@@ -433,8 +446,21 @@ Item {
                                     // Unset, or not a positive number (limit_gb = 0), means Auto.
                                     readonly property bool isAuto: setting.type === "number" && setting.defaultValue === undefined
                                                                    && !(setting.value > 0)
+                                    readonly property bool offered: !shown.job || setting.value === true || shown.job.compatible
                                     objectName: "setting_" + modelData
+                                    visible: false // until update()
                                     Layout.fillWidth: true
+                                    onOfferedChanged: update()
+                                    Component.onCompleted: update()
+
+                                    // A row that goes leaves the keyboard a place in the sheet.
+                                    function update() {
+                                        for (let item = offered ? null : root.focusedItem; item; item = item.parent) {
+                                            if (item === row)
+                                                root.focusSections()
+                                        }
+                                        visible = offered
+                                    }
                                     spacing: 6
 
                                     function focusControl(reason: int) {
@@ -494,6 +520,29 @@ Item {
                                             Hint {
                                                 text: row.shown.help
                                                 visible: text !== ""
+                                            }
+                                            Hint {
+                                                objectName: "settingStatus_" + row.modelData
+                                                visible: text !== ""
+                                                text: row.shown.job?.statusText ?? ""
+                                            }
+                                            SecondaryButton {
+                                                objectName: "settingRetry_" + row.modelData
+                                                readonly property bool failed: row.shown.job?.failed ?? false
+                                                visible: failed
+                                                text: qsTr("Retry")
+                                                Accessible.name: qsTr("Retry")
+                                                Accessible.description: row.shown.job?.statusText ?? ""
+                                                onClicked: row.shown.job.retry()
+                                                // As it goes, by a click or not, the keyboard gets another place. A locked switch takes no focus.
+                                                onFailedChanged: {
+                                                    if (failed || !activeFocus)
+                                                        return
+                                                    if (boolToggle.enabled && boolToggle.visible)
+                                                        row.focusControl(Qt.OtherFocusReason)
+                                                    else
+                                                        root.focusSections()
+                                                }
                                             }
                                             Hint {
                                                 objectName: "settingAutoHint_" + row.modelData
@@ -697,7 +746,7 @@ Item {
         const section = sectionRepeater.itemAt(sectionIndex) as SectionColumn
         for (let i = 0; section && i < section.rows.count; ++i) {
             const row = root.settingRow(section.rows, i)
-            if (row && !row.locked) {
+            if (row && row.visible && !row.locked) {
                 row.focusControl(reason)
                 return true
             }

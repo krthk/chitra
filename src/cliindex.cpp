@@ -853,7 +853,8 @@ bool checkPhotos(const QString &text, const QStringList &photos, QList<chitra::L
     case IndexProblem::None:
         return true;
     case IndexProblem::NoChecker:
-        *error = QStringLiteral("the model that checks photos isn't on this computer. Search without --check");
+        *error = QStringLiteral("the model that checks photos isn't ready on this computer: turn on “More accurate search” in Chitra's Preferences, "
+                                "which downloads it");
         return false;
     case IndexProblem::NoRuntime: // the description had its own just before
         *error = QStringLiteral("the software that runs the model that checks photos isn't on this computer, perhaps because uv's "

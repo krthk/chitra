@@ -42,14 +42,6 @@ static QStringList idsOf(const QJsonObject &result) {
     return ids;
 }
 
-// Puts a process between the app and the worker, as uv is. Unlike uv it passes no signal on. Called again, one more.
-// Each adds its process id to "between.pids" as it starts.
-static bool startThroughAShell(const QTemporaryDir &dir) {
-    const QString shell = dir.filePath("between");
-    qputenv("CHITRA_INDEX_WORKER", '"' + shell.toUtf8() + "\" " + qgetenv("CHITRA_INDEX_WORKER"));
-    return write(shell, "#!/bin/sh\necho $$ >> \"$0.pids\"\n\"$@\"\nexit $?\n") && QFile::setPermissions(shell, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-}
-
 // The worker and the two shells it was started through, once all three run: each start may take long by itself.
 static bool waitForChain(const QTemporaryDir &dir, const SearchWorker &worker, QList<qint64> *chain) {
     const auto shells = [&] {
@@ -3598,6 +3590,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         library.rank();
         worker.checks({{"code", "checker_missing"}, {"exit", 19}, {"early", true}});
         // It says so before the description has its vector.
+        QSignalSpy stopped(search, &chitra::SearchController::checkingStopped);
         worker.hold(true);
         search->run("dogs");
         QTRY_COMPARE_WITH_TIMEOUT(worker.helpers().size(), 2, kWorkerMs);
@@ -3615,6 +3608,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QCOMPARE(worker.helpers().size(), 2);
         QCOMPARE(library.checks(), QStringList());
         QCOMPARE(library.logged().size(), 1);
+        QCOMPARE(stopped.count(), 1); // whoever got the reader ready hears that it isn't
         // Turned off and on, it is tried again.
         library.confirm({{3, 0.9}});
         search->setChecking(false);
@@ -3686,6 +3680,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
             library.setWait(10min);
             return shown && QTest::qWaitFor([&] { return library.checks().size() == before + 1; }, kWorkerMs);
         };
+        QSignalSpy stopped(library.search(), &chitra::SearchController::checkingStopped);
         const auto restart = [&] {
             library.search()->setChecking(false);
             library.search()->setChecking(true);
@@ -3701,6 +3696,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         worker.holdChecks(false);
         QCOMPARE(run(), plain);
         QCOMPARE(library.checks().size(), 2);
+        QCOMPARE(stopped.count(), 1);
 
         // Slow twice, but it answered in between.
         restart();
@@ -3710,6 +3706,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
             QCOMPARE(run(), checked);
         }
 
+        QCOMPARE(stopped.count(), 1);
         // A full GPU between two that are slow is no answer, and doesn't count either.
         QVERIFY(isTooSlow());
         QVERIFY(library.letCheckAnswer());
@@ -3722,6 +3719,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         const qsizetype asked = library.checks().size();
         QCOMPARE(run(), plain);
         QCOMPARE(library.checks().size(), asked);
+        QCOMPARE(stopped.count(), 2);
     }
 
     // #994: without the image of a single one of them nothing was checked, and nothing is said of them.

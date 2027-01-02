@@ -334,8 +334,15 @@ class ReaderTest(WorkerTest):
     def test_the_disk_has_to_have_room(self):
         made = sum(file.size for file in self.reader.made_files)
         disk = self.patch(chitra_index.shutil, "disk_usage")
-        disk.return_value.free = len(WEIGHTS) + len(TOKENIZER) + made + chitra_index.READER_SPARE_DISK - 1
+        spare = chitra_index.READER_SPARE_DISK
+
+        def assertNeeds(size: int) -> None:
+            _, lines = self.run_worker("reader", "get", "--json-progress")
+            self.assertEqual((lines[-1]["error"]["code"], lines[-1]["error"]["needed_bytes"]), ("no_space", size))
+
+        disk.return_value.free = len(WEIGHTS) + len(TOKENIZER) + made + spare - 1
         self.assertNotReady("no_space")
+        assertNeeds(len(WEIGHTS) + len(TOKENIZER) + made + spare)
         self.assertEqual(self.hub.asked, [])
         disk.return_value.free += 1
         self.hub.break_after = 1000
@@ -350,6 +357,7 @@ class ReaderTest(WorkerTest):
         disk.return_value.free = GB
         self.reader.convert = mock.Mock(side_effect=OSError(errno.ENOSPC, "No space left on device"))
         self.assertNotReady("no_space")
+        assertNeeds(made + spare)  # the weights are here by now
 
     def test_only_one_gets_it_at_a_time_and_a_build_is_not_in_the_way(self):
         with chitra_index.take_lock(self.library.data, "reader.lock"):

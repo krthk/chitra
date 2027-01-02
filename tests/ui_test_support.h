@@ -622,6 +622,7 @@ struct UiHarness {
     bool demo = false;
     bool openSignIn = false;
     bool autoIndex = false; // as in the app, but on a computer that is plugged in
+    chitra::Backend::Options::Reader reader = chitra::Backend::Options::Reader::Never;
     // Hyprland's input:touchpad:scroll_factor, answered by a fake hyprctl; 0 runs
     // without Hyprland. Omarchy sets 0.4, and the touchpad recordings were made there.
     // Use a factor other than 1: init waits until the theme has read it.

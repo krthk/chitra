@@ -420,6 +420,14 @@ private:
     QStringList m_closed;
 };
 
+// Puts a process between the app and the worker, as uv is. Unlike uv it passes no signal on. Called again, one more.
+// Each adds its process id to "between.pids" as it starts.
+inline bool startThroughAShell(const QTemporaryDir &dir) {
+    const QString shell = dir.filePath("between");
+    qputenv("CHITRA_INDEX_WORKER", '"' + shell.toUtf8() + "\" " + qgetenv("CHITRA_INDEX_WORKER"));
+    return write(shell, "#!/bin/sh\necho $$ >> \"$0.pids\"\n\"$@\"\nexit $?\n") && QFile::setPermissions(shell, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+}
+
 inline chitra::Backend::Options backendOptions(const QDir &dir) {
     chitra::Backend::Options opts;
     opts.dataDir = dir.filePath("data");

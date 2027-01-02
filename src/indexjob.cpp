@@ -18,6 +18,8 @@
 
 namespace chitra {
 
+using indexworker::sized;
+
 namespace {
 
 // The window is going away: long enough for the worker to finish the photo it is at.
@@ -51,10 +53,6 @@ void killAll(QProcess *process) {
         ::poll(&one, 1, kQuitMs);
         ::close(one.fd);
     }
-}
-
-QString sized(qint64 bytes) {
-    return QLocale().formattedDataSize(bytes, bytes < 1'000'000'000 ? 0 : 1, QLocale::DataSizeSIFormat);
 }
 
 } // namespace

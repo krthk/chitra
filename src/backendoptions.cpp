@@ -30,12 +30,14 @@ BackendOptions defaultBackendOptions() {
     opts.program = {QCoreApplication::applicationFilePath()};
     // It downloads: never in a run that is to stay off the network (QA), nor in the bench below.
     opts.autoIndex = opts.autoStartICloud;
+    opts.reader = opts.autoStartICloud ? BackendOptions::Reader::Get : BackendOptions::Reader::Ask;
     opts.nameTowns = true;
     // The bench harness must never start the sidecar, so never touches the network.
     if (qEnvironmentVariableIsSet("CHITRA_BENCH")) {
         opts.syncExecutable.clear();
         opts.autoStartICloud = false;
         opts.autoIndex = false;
+        opts.reader = BackendOptions::Reader::Never;
     }
     if (opts.autoIndex)
         opts.startIndexAfterClose = [program = opts.program] { indexafterclose::start(program); };

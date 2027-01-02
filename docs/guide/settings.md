@@ -11,7 +11,7 @@ version beside it) and Quit.
 
 Preferences is one page under four headings: **Library** (the cache limit, downloading
 previews ahead of time and changes to iCloud), **Viewing** (the view Chitra opens in, muted videos,
-and the slideshow), **Search** (how search gets ready) and
+and the slideshow), **Search** (how search gets ready, and [more accurate search](search.md#best-matches)) and
 **Diagnostics** ([recording](#recording-how-chitra-performs)). The list on
 the left jumps to a heading and follows as you scroll.
 
@@ -25,7 +25,7 @@ limit_gb = 20
 
 - **Precedence:** an environment variable wins over the file, and the file wins over
   the default. A setting an environment variable sets can't be changed in Preferences.
-- **When changes apply:** the cache limit, the slideshow interval and how search gets ready apply as soon as
+- **When changes apply:** the cache limit, the slideshow interval and the search settings apply as soon as
   you save; the other settings take effect at the next start.
 - **Mistakes:** a setting Chitra can't use is listed in Diagnostics (`D`) and keeps its
   default. A file with a TOML syntax error isn't used until it's fixed, and the settings
@@ -56,6 +56,7 @@ and uncomment only what you change: the rest keeps following Chitra's defaults.
 | `[viewer]` `videos_start_muted = true` | `CHITRA_VIDEOS_START_MUTED=1` | Start videos and Live Photos muted. If you mute or unmute in the viewer (`M`), that choice lasts until you quit |
 | `[grid]` `default_view = "months"` | `CHITRA_GRID_VIEW=months` | The grid view Chitra opens in: `years`, `months`, `days` (default) or `all`. Keys `1`-`4` switch views afterwards without changing it. Applies at the next start |
 | `[search]` `index = "manual"` | `CHITRA_SEARCH_INDEX=manual` | How [search gets ready](cli.md#getting-search-ready): `auto` (default: by itself while Chitra is open, downloading the photos it needs for it from iCloud), `local` (by itself, without downloading photos) or `manual` (only when you start it) |
+| `[search]` `check = true` | `CHITRA_SEARCH_CHECK=1` | [More accurate search](search.md#best-matches): a larger model looks at the best results of a description again, and the clear matches come first. Off by default. Preferences shows it only on a computer with a compatible NVIDIA graphics card (GTX 16 or RTX 20 series or newer, about 4.5 GB of graphics memory, driver 580 or newer) whose photos are indexed, or while it is on. Downloads 4.3 GB, and again if a later Chitra needs another model; turning it off in Preferences deletes that. Here it only turns it off: to remove the download too, or what a deletion left, delete the folder `models/qwen3-vl-reranker-2b` in Chitra's data directory (`~/.local/share/chitra`) |
 | | `CHITRA_MCP_MAX_READ_MB=7` | The largest file, in MiB, that `chitra mcp` sends an agent through its connection: 50 by default, from 1 to 50. `chitra mcp --max-read-mb 7` sets it for one server and wins. See [An agent on another computer](cli.md#an-agent-on-another-computer) |
 | | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |
 | | `CHITRA_SYNC_BIN=/path/to/chitra-sync` | Override the path to the `chitra-sync` sidecar binary |
@@ -68,8 +69,8 @@ Apple, through the `chitra-sync` sidecar, which uses Apple's private web service
 without notice, so keep an independent backup of your photos.
 
 The exception is [getting search ready](cli.md#getting-search-ready), which downloads the models from Hugging Face and
-the software that runs them from PyPI. Nothing about you or your photos is sent to either.
-**Preferences → Search → Manual** turns that off.
+the software that runs them from PyPI. So does [more accurate search](search.md#best-matches), if you turn that on.
+Nothing about you or your photos is sent to either. **Preferences → Search → Manual** turns the first off.
 
 - Your password is sent only to Apple and is not saved to disk. The sync process can
   retain it in memory until it exits.

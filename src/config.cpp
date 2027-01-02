@@ -58,6 +58,10 @@ const QVector<Setting> &schema() {
          "for it, and photos from iCloud that aren't here), local (the same, but no photos are downloaded for it) or manual "
          "(only when you start it, in Search, in People or with `chitra index`).",
          {QStringLiteral("auto"), QStringLiteral("local"), QStringLiteral("manual")}},
+        // Whether a second model looks at the best matches of a description (#994, Q87).
+        {QStringLiteral("search.check"), Type::Bool, false, 0, "CHITRA_SEARCH_CHECK", true,
+         "Use a larger model to give better search results. Needs an NVIDIA graphics card, and downloads 4.3 GB. Turning "
+         "it off in Preferences deletes that again; here it only turns it off."},
         // How long each photo of a slideshow (F1.18, Shift+S) stays on screen.
         {QStringLiteral("slideshow.interval_s"), Type::Number, 5.0, 1, nullptr, true,
          "Seconds each photo stays on screen in a slideshow (Shift+S), from 1 to 600.", {}, 600},

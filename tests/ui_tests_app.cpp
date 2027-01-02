@@ -1,6 +1,8 @@
 // Click-through UI tests: app. Run with `chitra_ui_tests AppUiTests [testFunction...]`.
 #include "ui_test_support.h"
 
+#include <QSettings>
+
 #include "recorder.h"
 #include "recordprobe.h"
 
@@ -883,6 +885,12 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Every setting has its row, as on a computer that can check photos.
+    static bool seedWithEverySetting(const QString &dataDir, const QString &rootDir) {
+        QSettings(QDir(dataDir).filePath("settings.ini"), QSettings::IniFormat).setValue("search/check_compatible", true);
+        return seedMultiYearCatalog(dataDir, rootDir);
+    }
+
     void preferencesSheet_data() {
         QTest::addColumn<QString>("language");
         QTest::addColumn<bool>("light");
@@ -899,7 +907,7 @@ private slots:
             if (QTest::currentTestFailed())
                 ui.snapshot("failure");
         });
-        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedWithEverySetting));
         const QString configPath = ui.dir.filePath("config/chitra/config.toml");
         const auto saved = [&] { QFile f(configPath); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); };
         const auto settingValue = [&](const QString &id) {
@@ -933,7 +941,7 @@ private slots:
         const QList<std::pair<QString, QStringList>> page = {
             {"library", {"cache.limit_gb", "cache.prepare_previews", "icloud.writes", "icloud.work_after_close"}},
             {"viewing", {"grid.default_view", "viewer.videos_start_muted", "slideshow.interval_s"}},
-            {"search", {"search.index"}},
+            {"search", {"search.index", "search.check"}},
             {"diagnostics", {"diagnostics.record"}},
         };
         QStringList shown;
@@ -1123,18 +1131,24 @@ private slots:
     // Q51: one scrolling page; the list jumps to a heading, follows the user's scrolling and
     // the keyboard's focus, and keeps a chosen entry the page can't bring to the top.
     void preferencesJumpList_data() {
-        preferencesSheet_data();
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<bool>("everySetting");
+        QTest::newRow("dark-en") << QString("en") << false << true;
+        QTest::newRow("light-ar-rtl") << QString("ar") << true << true;
+        QTest::newRow("dark-en-no-gpu") << QString("en") << false << false;
     }
 
     void preferencesJumpList() {
         QFETCH(QString, language);
         QFETCH(bool, light);
+        QFETCH(bool, everySetting);
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
             if (QTest::currentTestFailed())
                 ui.snapshot("failure");
         });
-        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, everySetting ? seedWithEverySetting : seedMultiYearCatalog));
         useDefaultWindowSize(ui.window);
 
         // Opened at a section before the sheet was ever loaded, as the search notice does.
@@ -1175,10 +1189,14 @@ private slots:
         QCOMPARE(marked(), 2);
         // Using a setting with the mouse neither moves the page nor the mark.
         // One of Viewing's, so the mark would have somewhere else to go.
-        auto *muted = control("settingToggle_viewer.videos_start_muted");
-        QVERIFY(inViewport(muted, page));
-        click(ui.window, muted);
-        QTRY_VERIFY(muted->property("on").toBool());
+        auto *interval = control("settingNumber_slideshow.interval_s");
+        QVERIFY(inViewport(interval, page));
+        auto *more = interval->property("up").value<QObject *>()->property("indicator").value<QQuickItem *>();
+        {
+            const AtSpeed atSpeed; // held that long, Qt's stepper begins to repeat instead
+            click(ui.window, more);
+        }
+        QTRY_COMPARE(ui.backend->slideshowIntervalMs(), 6000);
         settle(ui.window);
         QCOMPARE(offset(), maximum());
         QCOMPARE(marked(), 2);
@@ -1258,8 +1276,14 @@ private slots:
         QCOMPARE(marked(), 2);
         QVERIFY(inViewport(search, page));
         auto *record = control("settingToggle_diagnostics.record");
-        for (int i = 0; i < 20 && !record->hasActiveFocus(); ++i)
+        auto *check = control("settingToggle_search.check");
+        QCOMPARE(check->isVisible(), everySetting);
+        bool checkHadFocus = false;
+        for (int i = 0; i < 20 && !record->hasActiveFocus(); ++i) {
             pressKey(ui.window, Qt::Key_Tab);
+            checkHadFocus |= check->hasActiveFocus();
+        }
+        QCOMPARE(checkHadFocus, everySetting);
         QVERIFY(record->hasActiveFocus());
         QCOMPARE(marked(), 3);
         // With the page at its end and another section marked from the keyboard, a wheel turn that

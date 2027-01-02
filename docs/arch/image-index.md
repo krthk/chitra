@@ -318,8 +318,8 @@ Its life, one question at a time and what happens when it breaks are the rules o
 
 A second model looks at a photo and a question together and says how likely the one answers the other, p(yes). It is far
 surer than the vectors above, and far slower, so it is for the first results of a search. [`chitra search --check` and
-the MCP server](#who-asks-it) ask it. [The window](#the-check-in-the-window-994) can, but nothing turns that on yet, and nothing in the app gets it ready: these are the worker's
-commands for it. `share/index/chitra_reader.py`, beside the worker, writes its file and runs
+the MCP server](#who-asks-it) ask it, and [the window](#the-check-in-the-window-994) with the setting `search.check`, which also
+[gets it ready](#who-gets-it-ready). These are the worker's commands for it. `share/index/chitra_reader.py`, beside the worker, writes its file and runs
 it; only `reader get` and `check` import that, so the other commands load nothing for it.
 
 - **Model:** Qwen3-VL-Reranker-2B (Apache 2.0), `Reader` in the worker, pinned to a revision and checksums.
@@ -329,7 +329,7 @@ it; only `reader get` and `check` import that, so the other commands load nothin
   cache: what it adds, for `onnx` and `tokenizers`, is a 15 MB download. `reader get` downloads them when needed. `check`
   restarts itself on them offline without looking first; with them gone from uv's cache, uv exits with 1 or 2 and no JSON.
 - **Files,** all in `<data>/models/qwen3-vl-reranker-2b/`: **to remove the reader, delete that folder** (stop `reader get`
-  and `check` first). There is no command for it. In `<revision>/` below it are `reader.onnx` and
+  and `check` first), as turning the switch in Preferences off does. There is no command for it. In `<revision>/` below it are `reader.onnx` and
   `reader.onnx.data` (2.26 GB), `tokenizer.json` and `ready.json`, and while it is being made `model.safetensors` (4.26 GB,
   `.part` while it downloads) and `making/`. `<data>/reader.lock` is held by a running `reader get`.
 - **Its file is made here:** `reader get` downloads the published weights, writes the model as one ONNX file with 8-bit
@@ -369,7 +369,7 @@ it; only `reader get` and `check` import that, so the other commands load nothin
 | `checker_missing` | `reader get` has yet to run, or to finish, or its file is of another version |
 | `gpu_unavailable` | No GPU it can use (`reader status` says why), or the GPU failed |
 | `gpu_busy` | Too little of the GPU's memory is free now |
-| `no_space` | `reader get`: the disk has too little room, or became full |
+| `no_space` | `reader get`: the disk has too little room, or became full. The error has `needed_bytes`, too: how much must be free to go on |
 | `self_check_failed` | `reader get`: the GPU gives wrong answers, or the file came out otherwise |
 | `locked` | Another `reader get` is running |
 | `download_failed` | `reader get`: the model or its packages. Run it again to go on |
@@ -402,6 +402,60 @@ a worker that hangs is given up on after 60 seconds, and all its processes end: 
   has no `confirmed`, as the ones after the first 20. `checked_total` counts those it looked at
   and `confirmed_total` the confirmed of them, whatever the page.
 - **When it can't answer** the search is an error that says what to do, never a list that looks checked.
+
+### Who gets it ready
+
+`ReaderJob` (`src/readerjob.*`) follows the setting `search.check`, off by default. It is made when Preferences opens or, with the
+setting on, after the first catalog load; else nothing of it exists, and nothing is asked or looked for. Nothing is polled: the
+one timer runs while the worker is asked.
+
+- **It asks** `reader status` (offline, so nothing is downloaded) when it is made for the setting, when the switch is turned on, when a search
+  gives up on checks, and each time Preferences opens unless the answer is known from a run. Opening Preferences tries nothing again
+  that failed. After 120 s without an answer (`kAnswerWait`: a driver may hang, and a busy disk takes its time) the worker is killed, which counts as a failure.
+  So does `reader get` after 15 minutes without a line (`kSilence`). Between two lines it may read 4.3 GB (what an interrupted download left, for
+  its checksum) or the 2.3 GB of its file and CUDA's libraries (the self-check). The bound doesn't count while uv downloads those, which it says
+  nothing of: from `gpu_runtime_download` to the next line, and before the first one when they are known to be missing.
+- **uv can't start it offline** when its cache lacks the worker's software. Without an index that comes with the index. With one, uv's
+  cache was cleaned: `reader get`, which isn't offline, brings it back and says what else is wrong.
+- **It runs** `reader get` when the setting is on and the model isn't `ready`, or its packages have left uv's cache
+  (`runtime_downloaded`), at nice 19 and idle I/O priority. Nothing waits for it, the index's runs included. As the app starts on
+  a low battery (`AutoIndex::power`) it doesn't.
+- **The row in Preferences** shows while the setting is on, or when `reader status` last said `usable` (`compatible`). Else there is none: another
+  card or driver, no uv, no index's software yet, the demo, or nothing known. `search/check_compatible` in `settings.ini` keeps
+  that answer, so that the row is there as Preferences opens, and the new answer corrects it. A question that failed or hung changes
+  nothing about it. Someone whose card stopped being compatible still sees why, and can turn it off: then the row goes.
+- **The line in Preferences** is its only message: nothing shows over the photos. Those from "Couldn’t download" on have a **Retry** button:
+  it asks and runs again, forgets what is remembered, and deletes nothing.
+
+| Line | When |
+|---|---|
+| none | It is off, unless asking failed |
+| Needs … | It is on, and can't be used here |
+| Available once your photos are indexed. | It is on, and the worker's software isn't here. Asked again when an index run of the app ends, or after the answer if that is still out |
+| Downloading… %1 of %2 | `download`. Without numbers for `gpu_runtime_download`, which doesn't say how much it is, and after `locked`: another process is at it, and the next opening of Preferences asks again |
+| Preparing… | It is on, and the worker is being asked, or makes its file and checks itself |
+| Ready | `setChecking(true)`, which starts with no failed checks. Once it isn't ready any more, `false` |
+| Couldn’t download. … / The graphics card is busy. … / The battery is low. … | `download_failed`, also when uv itself fails; `gpu_busy` in the self-check. The next start goes on |
+| Not enough disk space: needs %1 free. | `no_space`, with its `needed_bytes`; without that, no number |
+| Couldn’t set up checking on this graphics card. … | `self_check_failed`, or `gpu_unavailable` when `reader status`, asked once after it, still says usable. If not, its reason shows: a run that began without an answer may find that there is no such card |
+| Checking stopped after it failed twice. | The search gave up (`SearchController::checkingStopped`), and the model is there all the same. If it isn't, because the folder was deleted by hand, it is downloaded again |
+| Couldn’t set up checking. … | Everything else, such as a worker that is missing, crashed or hung |
+
+- **Diagnostics** gets when a run starts, how long it took, and the worker's message when it failed. A usage recording has those lines too.
+- **Of failures,** only `self_check_failed` is remembered, which would come again each time: `search/check_broken` in `settings.ini` holds the version and
+  commit of that build, and that build doesn't run it again by itself. Another one does; Retry, and turning the setting off, forget it. All
+  else is tried once at each start.
+- **Off** kills the run (its whole process group) and ends the checker. Only the switch in Preferences also deletes the model's folder, and only
+  once that is saved, or the next start would download it again: `config.toml` may be gone or half written for a moment, and an
+  environment variable may be for one start, so then the files stay, and turning it on again finds them. If the folder is a link, only
+  the link goes. Closing the app at once still deletes it: `~Backend` does what the save's callback no longer can. A deletion that failed isn't tried again.
+- **Off and on again:** the job's pool has one thread. Off waits there until the worker it killed is gone (30 s at most; it may be about to take
+  `reader.lock` and to write), then for that lock, and the deletion holds it. Only then is `reader status` asked, and after it `reader get` run. A
+  `reader get` in a terminal keeps the lock: after 3 s the folder is left to it.
+- **Quitting** kills the run at once. Nothing is lost: what was downloaded stays, and `reader get` removes half-made files. If the app is killed,
+  the kernel tells uv, which tells the worker.
+- **Never** in the demo, whose folder is temporary, nor in the bench. With `CHITRA_OFFLINE=1` it asks and never downloads
+  (`Backend::Options::reader`).
 
 ## Reading the index (#559, #560)
 
@@ -647,7 +701,8 @@ even at 300k photos, and then reads what the catalog reported meanwhile.
 
 ### The check in the window (#994)
 
-`SearchController::setChecking()` turns it on. It is off, nothing sets it yet, and then a search does nothing of this. On, a
+`SearchController::setChecking()` turns it on, which [`ReaderJob`](#who-gets-it-ready) does once the model is ready. Off, as
+it is by default, a search does nothing of this. On, a
 description's ranked photos wait for [the reader](#the-reader-994) before they are shown:
 
 1. The thread that prepares the description helper's command prepares the checker's too. `CheckHelper` starts with the search, so its
@@ -666,7 +721,7 @@ recording has that line too, and one for each check that was answered. A newer s
 check with the search.
 
 After two checks in a row without an answer (too slow, or failed), or at once if the reader isn't there, no search is checked
-until the switch is turned off and on or the app restarts. That the reader isn't there counts also when the checker says so before
+until Retry in Preferences, or the app restarts: `checkingStopped` tells [`ReaderJob`](#who-gets-it-ready). That the reader isn't there counts also when the checker says so before
 it is asked anything ("Search not checked: …"). An answer starts the count again; a full GPU and a check that was dropped don't count.
 
 A search that an index run has start over (`runAgain()`) does so at once if it waits for its check, so it waits for one. The same

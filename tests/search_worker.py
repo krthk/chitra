@@ -10,11 +10,15 @@ has for it ("TEXT PHOTO" for one question alone), else null, or "p": [...] as it
 it also waits while "hold-check" exists. "early": true there has either fail as it starts, before any question, and
 while "hold-start" exists neither gets that far. Or, asked for its status, with status.json or, told to build (as the worker,
 or as `chitra index`), with the lines in build.json (each from a list: with its first, until the last), and waits while "hold-build" exists, with the file "held-build" there once it does; adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
-answer. Told to stop, it adds "stopped" to asked.jsonl, and ends as if it were done while "finishes-on-stop" exists."""
+answer. "reader status" answers with reader-status.json, not ready without the model's ready.json, and "reader get" prints the lines of reader-get.json as a build does, holding
+reader.lock in the data folder and writing into the model's folder all the time while "hold-reader" exists, and nothing of that while "hold-reader-start" does; once it has ended well,
+reader-status.json says ready, or what "then" has. reader-pids gets its process id, and reader-status-pids that of the other, which no SIGTERM ends. Told to stop, it adds "stopped" to asked.jsonl, and ends as if it were done while "finishes-on-stop" exists."""
 from base64 import b64encode
+import fcntl
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import struct
 import sys
@@ -97,7 +101,52 @@ def misbehave(asked: list[str]) -> dict:
     return answer
 
 
+def model_folder(arguments: list[str]) -> Path:
+    return Path(arguments[arguments.index("--data-dir") + 1]) / "models/qwen3-vl-reranker-2b/revision"
+
+
+def get_reader(model: Path) -> int:
+    answer = json.loads((folder / "reader-get.json").read_text())
+    with open(folder / "reader-pids", "a") as pids:
+        pids.write(f"{os.getpid()}\n")
+    while (folder / "hold-reader-start").exists():
+        time.sleep(0.01)
+    lock = open(model.parents[2] / "reader.lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    model.mkdir(parents=True, exist_ok=True)
+    (model / "model.safetensors.part").write_text("some")
+    for line in answer["lines"]:
+        print(json.dumps(line), flush=True)
+    written = 0
+    while (folder / "hold-reader").exists():
+        (model / "making" / str(written)).mkdir(parents=True, exist_ok=True)
+        written += 1
+        time.sleep(0.001)
+    if "then" in answer:
+        (folder / "reader-status.json").write_text(json.dumps(answer["then"]))
+    if answer.get("exit", 0) == 0:
+        shutil.rmtree(model)
+        model.mkdir()
+        (model / "ready.json").write_text("{}")
+        (folder / "reader-status.json").write_text(json.dumps({"usable": True, "ready": True, "missing_bytes": 0, "runtime_downloaded": True}))
+    return answer.get("exit", 0)
+
+
 signal.signal(signal.SIGTERM, stop)
+if arguments[:2] == ["reader", "get"]:
+    note(arguments[:2])
+    sys.exit(get_reader(model_folder(arguments)))
+if arguments[0] == "reader":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # as in a driver that hangs
+    with open(folder / "reader-status-pids", "a") as pids:
+        pids.write(f"{os.getpid()}\n")
+    note(arguments[:2])
+    held()
+    answer = json.loads((folder / "reader-status.json").read_text())
+    if answer.get("ready") and not (model_folder(arguments) / "ready.json").exists():
+        answer.update(ready=False, missing_bytes=4266562966)
+    print(json.dumps(answer))
+    sys.exit(answer.get("exit", 0))
 if arguments[0] in ("embed", "check"):
     from chitra_index import SERVE_IDLE_SECONDS, serve
 

@@ -33,6 +33,10 @@ struct BackendOptions {
     // Lets search.index = "auto" and "local" run it without being asked. Off for tests, unless
     // they are about that; the real app has it on.
     bool autoIndex = false;
+    // The model that checks photos (search.check, ReaderJob): whether the worker may be asked about it, and may download
+    // it. Never for tests, unless they are about that.
+    enum class Reader { Never, Ask, Get };
+    Reader reader = Reader::Never;
     // Names the towns of photos after the catalog loads and after each sync (#744). Off for tests, which start a
     // pass themselves (townNames()) when they are about that; the real app has it on.
     bool nameTowns = false;

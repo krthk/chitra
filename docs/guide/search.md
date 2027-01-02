@@ -41,8 +41,28 @@ stop for them, **Partial**, unless no photo has exactly those words: then there 
 **People are found by likeness,** so a few photos may show someone else.
 [How that works](cli.md#search-by-who-is-in-photos)
 
-The first description takes about a second longer than the next ones. The part of Chitra that reads it uses
-about 0.3 GB of memory until you haven't searched that way for 90 seconds.
+The part of Chitra that reads a description uses about 0.3 GB of memory until you haven't searched that way for 90 seconds.
+
+## Best matches
+
+With an NVIDIA graphics card, Chitra can look at the first 20 photos a description finds once more, with a second model that is much
+better at telling whether a photo shows what you typed. Turn on **More accurate search** in **Preferences → Search**. It is off at first, and shows only
+on a computer with a graphics card that can do it, once your photos are indexed.
+
+- **Best matches** are the photos it confirms. **More matches** are all the others, in their usual order. It makes
+  mistakes too, so nothing is left out.
+- ***No clear match. These photos come closest.*** means that it confirmed none. Chances are that you have no such photo.
+
+**What it needs:** a GTX 16 or RTX 20 series card or newer, with driver 580 or newer and about 4.5 GB of graphics memory. Without them
+Preferences doesn't have the setting, unless it is on already: then it says what is missing. Chitra downloads 4.3 GB and keeps 2.3 GB of it, in the background; the line under the switch
+shows how far it is. A later Chitra may need to download it again. If you close Chitra meanwhile, it goes on the next time you open it, but not
+while the battery is low. If something goes wrong the line says what, and **Retry** goes on with what is there. If you haven't
+[indexed with the graphics card](cli.md#search-by-what-a-photo-shows) before, the software for that is another 2.4 GB.
+
+**What it uses:** until 90 seconds after the last search it holds about 2.3 GB of graphics memory and 1.4 GB of memory. Your photos and what you
+search for never leave this computer.
+
+Turning it off in Preferences deletes the download. Turning it off [in `config.toml`](settings.md#configuration) keeps it.
 
 ## How Chitra reads your words
 
