@@ -299,10 +299,12 @@
   "Back to Favorites": "Back to Favorites",
   "Back to Places": "Back to Places",
   "Back to photo": "Back to photo",
+  "Best": "Best",
   "Best %Ln matches": {
     "one": "Best match",
     "other": "Best %Ln matches"
   },
+  "Best matches": "Best matches",
   "Both Libraries": "Both Libraries",
   "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
     "one": "Browse %Ln photo offline. Anyone who uses your account on this computer can still see it.",
@@ -711,6 +713,7 @@
   "Months": "Months",
   "Months run from 1 to 12": "Months run from 1 to 12",
   "More": "More",
+  "More matches": "More matches",
   "Most Photos": "Most Photos",
   "Move %1 to Recently Deleted?": "Move %1 to Recently Deleted?",
   "Move %Ln photos to Recently Deleted?": {
@@ -746,6 +749,7 @@
   "No Shared Library photos here": "No Shared Library photos here",
   "No app chooser is available, so %1 was sent to its default app.": "No app chooser is available, so %1 was sent to its default app.",
   "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.",
+  "No clear match. These photos come closest.": "No clear match. These photos come closest.",
   "No deletions to review": "No deletions to review",
   "No favorite photos yet": "No favorite photos yet",
   "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.",

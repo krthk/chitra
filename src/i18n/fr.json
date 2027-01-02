@@ -358,11 +358,13 @@
   "Back to Favorites": "Retour aux Favoris",
   "Back to Places": "Retour aux Lieux",
   "Back to photo": "Retour à la photo",
+  "Best": "Meilleures",
   "Best %Ln matches": {
     "one": "Meilleur résultat",
     "many": "Les %Ln meilleurs résultats",
     "other": "Les %Ln meilleurs résultats"
   },
+  "Best matches": "Meilleures correspondances",
   "Both Libraries": "Les deux photothèques",
   "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
     "one": "Parcourez %Ln photo hors ligne. Toute personne utilisant ce compte d’ordinateur peut encore la voir.",
@@ -804,6 +806,7 @@
   "Months": "Mois",
   "Months run from 1 to 12": "Les mois vont de 1 à 12",
   "More": "Plus",
+  "More matches": "Autres correspondances",
   "Most Photos": "Plus de photos",
   "Move %1 to Recently Deleted?": "Déplacer %1 vers Supprimées récemment ?",
   "Move %Ln photos to Recently Deleted?": {
@@ -841,6 +844,7 @@
   "No Shared Library photos here": "Aucune photo de la photothèque partagée ici",
   "No app chooser is available, so %1 was sent to its default app.": "Aucun sélecteur d’applications n’est disponible, %1 a donc été envoyé à son application par défaut.",
   "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "Aucun sélecteur d’applications n’est disponible. Installez xdg-desktop-portal et un module pour votre bureau, comme xdg-desktop-portal-gtk ou xdg-desktop-portal-kde, puis réessayez.",
+  "No clear match. These photos come closest.": "Aucune correspondance nette. Ces photos s’en approchent le plus.",
   "No deletions to review": "Aucune suppression à examiner",
   "No favorite photos yet": "Aucune photo favorite pour le moment",
   "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "Aucun sélecteur de fichiers n’est disponible. Installez xdg-desktop-portal et un module pour votre bureau, comme xdg-desktop-portal-gtk ou xdg-desktop-portal-kde, puis réessayez.",

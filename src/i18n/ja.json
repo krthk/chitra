@@ -240,9 +240,11 @@
   "Back to Favorites": "お気に入りに戻る",
   "Back to Places": "場所に戻る",
   "Back to photo": "写真に戻る",
+  "Best": "最適",
   "Best %Ln matches": {
     "other": "上位 %Ln 件"
   },
+  "Best matches": "最も一致した写真",
   "Both Libraries": "両方のライブラリ",
   "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
     "other": "%Ln 枚の写真をオフラインで閲覧できます。このコンピュータのアカウントを使う人は引き続き写真を見られます。"
@@ -618,6 +620,7 @@
   "Months": "月別",
   "Months run from 1 to 12": "月は1〜12で指定します",
   "More": "その他",
+  "More matches": "その他の一致した写真",
   "Most Photos": "写真が多い順",
   "Move %1 to Recently Deleted?": "%1 を「最近削除した項目」に移動しますか？",
   "Move %Ln photos to Recently Deleted?": {
@@ -651,6 +654,7 @@
   "No Shared Library photos here": "ここに共有ライブラリの写真はありません",
   "No app chooser is available, so %1 was sent to its default app.": "アプリ選択ダイアログが利用できないため、%1 をデフォルトのアプリに渡しました。",
   "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "アプリ選択ダイアログが利用できません。xdg-desktop-portal とお使いのデスクトップ用バックエンド（xdg-desktop-portal-gtk や xdg-desktop-portal-kde など）をインストールして、もう一度お試しください。",
+  "No clear match. These photos come closest.": "はっきり一致する写真はありません。最も近い写真を表示しています。",
   "No deletions to review": "確認する削除はありません",
   "No favorite photos yet": "お気に入りの写真はまだありません",
   "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "ファイル選択ダイアログが利用できません。xdg-desktop-portal とお使いのデスクトップ用バックエンド（xdg-desktop-portal-gtk や xdg-desktop-portal-kde など）をインストールして、もう一度お試しください。",

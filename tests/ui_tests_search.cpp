@@ -184,6 +184,184 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #994: with the switch on, the photos wait for the check of the best ones. Those it confirms come first under a
+    // heading, then the others, each with a stop. Escape meanwhile stays where one is.
+    void checkedMatchesAreTwoGroups_data() {
+        QTest::addColumn<QString>("style");
+        QTest::newRow("fisheye") << "fisheye";
+        QTest::newRow("heatmap") << "heatmap"; // without years it has nothing to show
+    }
+    void checkedMatchesAreTwoGroups() {
+        QFETCH(QString, style);
+        UiHarness ui;
+        QVERIFY(ui.init("search-checked-" + style, "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        if (style == "heatmap")
+            pressChar(ui.window, 'T');
+        QTRY_COMPARE(ui.backend->timelineStyle(), style);
+        SearchWorker worker(ui.dir.filePath("data"));
+        // Red ones are of March 2019, and not where the search puts them by itself.
+        worker.find({"2026-12-0", "2019-03-2", "2018-01-5", "2019-03-4", "2020-05-1"});
+        worker.checks({{"likely", QJsonObject{{"icloud:2019-03-2", 0.9}, {"icloud:2019-03-4", 0.8}, {"icloud:2026-12-0", 0.2}}}});
+        worker.holdChecks(true);
+        ui.backend->search()->setCheckWait(std::chrono::minutes(10));
+        ui.backend->search()->setChecking(true);
+        auto *rail = named(ui.root, "scrubberRail");
+        auto *count = named(ui.root, "photoCountLabel");
+        const auto asked = [&](qsizetype checks) {
+            return QTest::qWaitFor([&] { return worker.asked().filter("check ").size() == checks; }, kWorkerMs);
+        };
+        const auto search = [&](const QString &text) {
+            pressChar(ui.window, '/');
+            pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+            typeText(ui.window, text);
+            pressKey(ui.window, Qt::Key_Return);
+        };
+        search("quiet dogs");
+        QVERIFY(asked(1));
+        QTRY_COMPARE(count->property("text").toString(), QString("Searching…"));
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QCOMPARE(ui.backend->totalCount(), 648);
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(!ui.window->property("searchRunning").toBool());
+        QTRY_COMPARE(count->property("text").toString(), QString("648 items"));
+        QSignalSpy read(ui.backend->search()->findChild<QProcess *>(), &QProcess::readyReadStandardOutput);
+        worker.holdChecks(false);
+        QVERIFY(read.wait(kWorkerMs)); // by the app, before this
+        settle(ui.window);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+
+        search("loud dogs");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2019-03-2") && ui.visibleTile("icloud|2020-05-1"), kWorkerMs);
+        settle(ui.window);
+        const auto heading = [&](const QString &text) {
+            return findItem(named(ui.root, "gridList"), [&](QQuickItem *item) { return item->isVisible() && item->property("text").toString() == text; });
+        };
+        auto *best = heading("Best matches"), *more = heading("More matches");
+        QVERIFY(best && more);
+        const auto tile = [&](const QString &id) { return sceneRect(ui.visibleTile("icloud|" + id)); };
+        for (const char *id : {"2019-03-2", "2019-03-4"}) {
+            ui.verifyTileRenderedColor(QString("icloud|") + id, isRedPixel, "a confirmed photo");
+            QVERIFY(tile(id).top() >= sceneRect(best).bottom() && tile(id).bottom() <= sceneRect(more).top());
+        }
+        QVERIFY(tile("2019-03-2").left() < tile("2019-03-4").left());
+        for (const char *id : {"2026-12-0", "2018-01-5", "2020-05-1"}) {
+            ui.verifyTileRenderedColor(QString("icloud|") + id, isGreenPixel, "another photo");
+            QVERIFY(tile(id).top() >= sceneRect(more).bottom());
+        }
+        QCOMPARE(count->property("text").toString(), QString("5 items"));
+        QVERIFY(!named(ui.root, "noClearMatchNote")->isVisible());
+
+        // Each has its stop, and nothing else is on the rail.
+        QTRY_VERIFY(rail->isVisible() && named(rail, "timelineBest") && named(rail, "timelineMore"));
+        auto *first = named(rail, "timelineBest"), *last = named(rail, "timelineMore");
+        QVERIFY(inViewport(first, rail) && inViewport(last, rail));
+        QVERIFY(sceneRect(first).bottom() <= sceneRect(last).top());
+        QVERIFY(!named(rail, "timelinePartial") && !named(rail, "timelineNearby"));
+        for (const char *toggle : {"timelineStyleToggle", "heatmapStyleToggle"})
+            QVERIFY(!named(rail, toggle) || !named(rail, toggle)->isVisible());
+        QCOMPARE(QAccessible::queryAccessibleInterface(first)->text(QAccessible::Name), QString("Best matches, 2 items"));
+        QCOMPARE(findItem(last, [](QQuickItem *item) { return item->property("text").isValid(); })->property("text").toString(), QString("More"));
+        const auto focused = [&] { return ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()).section('|', 1); };
+        click(ui.window, last);
+        QTRY_COMPARE(focused(), QString("2026-12-0"));
+        click(ui.window, first);
+        QTRY_COMPARE(focused(), QString("2019-03-2"));
+        named(ui.root, "gridList")->forceActiveFocus();
+        for (const auto &[key, id] : {std::pair{']', "2026-12-0"}, {'[', "2019-03-2"}}) {
+            pressChar(ui.window, key);
+            QTRY_COMPARE(focused(), QString(id));
+        }
+
+        // The keys go from one group to the other, and a range across them has what is shown between its ends.
+        for (const auto &[key, id] : {std::pair{Qt::Key_Down, "2026-12-0"}, {Qt::Key_Up, "2019-03-2"}, {Qt::Key_Right, "2019-03-4"},
+                                      {Qt::Key_Right, "2026-12-0"}, {Qt::Key_Left, "2019-03-4"}}) {
+            pressKey(ui.window, key);
+            QTRY_COMPARE(focused(), QString(id));
+        }
+        click(ui.window, ui.visibleTile("icloud|2019-03-4"), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile("icloud|2018-01-5"), Qt::ShiftModifier);
+        QStringList selected;
+        for (int i = 0; i < 5; ++i) {
+            if (ui.backend->isSelected(i))
+                selected << ui.backend->rowModel()->compositeKeyAt(i).section('|', 1);
+        }
+        QCOMPARE(selected, (QStringList{"2019-03-4", "2026-12-0", "2018-01-5"}));
+        QVERIFY(ui.snapshot("groups"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        QCOMPARE(ui.backend->activeView(), QString("search"));
+
+        click(ui.window, ui.visibleTile("icloud|2018-01-5"));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerOpen(), kWorkerMs);
+        const auto viewed = [&] { return ui.backend->viewerAsset().value("compositeKey").toString(); };
+        QCOMPARE(viewed(), QString("icloud|2018-01-5"));
+        for (const char *id : {"icloud|2026-12-0", "icloud|2019-03-4"}) {
+            pressKey(ui.window, Qt::Key_Left);
+            QTRY_COMPARE_WITH_TIMEOUT(viewed(), QString(id), kWorkerMs);
+        }
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->viewerOpen(), kWorkerMs);
+
+        // Nothing confirmed: as they were found, and it says so.
+        QJsonObject unlikely;
+        for (const char *id : {"2026-12-0", "2019-03-2", "2018-01-5", "2019-03-4", "2020-05-1"})
+            unlikely.insert(QString("icloud:") + id, 0.1);
+        worker.checks({{"likely", unlikely}});
+        search("unicorns");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->rowModel()->compositeKeyAt(0), QString("icloud|2026-12-0"), kWorkerMs);
+        QTRY_VERIFY(named(ui.root, "noClearMatchNote")->isVisible());
+        settle(ui.window);
+        QVERIFY(!heading("Best matches") && !heading("More matches"));
+        QVERIFY(!rail->isVisible());
+        QVERIFY(tile("2026-12-0").left() < tile("2019-03-2").left() && tile("2019-03-2").left() < tile("2018-01-5").left());
+        QVERIFY(sceneRect(named(ui.root, "noClearMatchNote")).bottom() <= tile("2026-12-0").top());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #994: more photos match than are shown. "Best 200 matches" says so of a list without the group of that name.
+    void checkedMatchesAreCounted() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-checked-count", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QStringList found;
+        QList<double> scores;
+        QJsonObject unlikely;
+        for (int i = 0; i < 210; ++i) {
+            found << ui.backend->rowModel()->compositeKeyAt(i).section('|', 1);
+            scores << 0.9 - 0.001 * i;
+            unlikely.insert("icloud:" + found.last(), 0.1);
+        }
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find(found, scores);
+        chitra::SearchController *search = ui.backend->search();
+        search->setCheckWait(std::chrono::minutes(10));
+        search->setChecking(true);
+        auto *count = named(ui.root, "photoCountLabel"), *note = named(ui.root, "noClearMatchNote");
+        QJsonObject one = unlikely;
+        one.insert("icloud:2026-10-0", 0.9);
+        for (const auto &[text, check, first, said, unclear] : {
+                 std::tuple{"dogs", QJsonObject{{"likely", one}}, "2026-10-0", "200 items", false},
+                 {"cats", QJsonObject{{"likely", unlikely}}, "2026-12-0", "Best 200 matches", true},
+                 {"birds", QJsonObject{{"likely", QJsonObject{}}}, "2026-12-0", "Best 200 matches", false},
+                 {"fish", QJsonObject{{"die", true}}, "2026-12-0", "Best 200 matches", false}}) {
+            worker.checks(check);
+            pressChar(ui.window, '/');
+            pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+            typeText(ui.window, text);
+            pressKey(ui.window, Qt::Key_Return);
+            QTRY_VERIFY_WITH_TIMEOUT(ui.backend->activeView() == "search" && search->text() == text && !search->isRunning(), kWorkerMs);
+            QTRY_COMPARE_WITH_TIMEOUT(ui.backend->rowModel()->compositeKeyAt(0), QString("icloud|") + first, kWorkerMs);
+            QCOMPARE(ui.backend->totalCount(), 200);
+            QTRY_COMPARE(count->property("text").toString(), QString(said));
+            QTRY_COMPARE(note->isVisible(), unclear);
+            QVERIFY(!worker.asked().filter(QStringLiteral("check ") + text).isEmpty());
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #475: photos that don't score as matches for a description aren't shown.
     void searchByDescriptionLeavesOutWeakScores() {
         UiHarness ui;

@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <iterator>
 #include <limits>
+#include <utility>
 
 namespace chitra {
 
@@ -358,7 +359,8 @@ void PhotoRowModel::applyDenseUpdate(SnapshotPtr next, int firstChangedDay) {
     while (first < common && m_snap->photo(first) == next->photo(first))
         ++first;
     int firstRow = 0;
-    if (m_snap->partialFrom == next->partialFrom && m_snap->nearbyFrom == next->nearbyFrom) {
+    const auto begins = [](const DayGroup &a, const DayGroup &b) { return a.localDay == b.localDay && a.first == b.first; };
+    if (std::equal(m_snap->below.cbegin(), m_snap->below.cend(), next->below.cbegin(), next->below.cend(), begins)) {
         firstRow = denseRowOf(*next, first, m_columns);
     } else { // a heading moves, and the last row above it may be another
         first = std::min({first, m_snap->ownCount(), next->ownCount()});
@@ -673,7 +675,7 @@ int PhotoRowModel::firstRowForYear(int year) const {
 }
 
 int PhotoRowModel::headingRowBelow(int day) const {
-    const DayGroup group = day < 0 && !ranked() ? dayGroup(day) : DayGroup{};
+    const DayGroup group = day < 0 && hasStopsBelow() ? dayGroup(day) : DayGroup{};
     return group.count == 0 ? -1 : rowForAssetIndex(group.first) - 1;
 }
 
@@ -880,9 +882,12 @@ void PhotoRowModel::rebuildBuckets() {
                           || yearList.size() != m_yearBuckets.size();
     m_monthCount = monthCount;
     QVariantList groupsBelow;
-    for (int d = dayCount(); m_snap && !m_snap->ranked && d < m_snap->days.size(); ++d) {
-        const DayGroup &group = m_snap->days[d];
+    for (const DayGroup &group : hasStopsBelow() ? m_snap->below : QVector<DayGroup>()) {
+        const auto [name, stop] = group.localDay == kBestDay ? std::pair{"Best", tr("Best")} : group.localDay == kMoreDay ? std::pair{"More", tr("More")}
+            : group.localDay == kPartialDay ? std::pair{"Partial", tr("Partial")} : std::pair{"Nearby", tr("Nearby")};
         groupsBelow.push_back(QVariantMap{{QStringLiteral("day"), group.localDay},
+                                          {QStringLiteral("name"), QLatin1String(name)},
+                                          {QStringLiteral("stop"), stop},
                                           {QStringLiteral("title"), sectionLabel(*m_snap, group.localDay)},
                                           {QStringLiteral("count"), group.count}});
     }
@@ -983,6 +988,10 @@ QVariantList PhotoRowModel::buildMonthSummaries(const std::vector<PhotoLook> *lo
 }
 
 QString PhotoRowModel::sectionLabel(const CatalogSnapshot &snap, int localDay) const {
+    if (localDay == kBestDay)
+        return tr("Best matches", "heading over the photos that a second look confirmed to show what was searched for");
+    if (localDay == kMoreDay)
+        return tr("More matches", "heading over the other photos that were found, below Best matches");
     if (localDay == kPartialDay)
         return tr("Partial matches", "heading over photos whose text has the searched words apart, or all but one");
     if (localDay != kNearbyDay)

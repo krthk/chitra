@@ -535,6 +535,7 @@
   "Back to Favorites": "العودة إلى المفضلة",
   "Back to Places": "العودة إلى الأماكن",
   "Back to photo": "العودة إلى الصورة",
+  "Best": "الأفضل",
   "Best %Ln matches": {
     "zero": "أفضل %Ln نتيجة",
     "one": "أفضل نتيجة",
@@ -543,6 +544,7 @@
     "many": "أفضل %Ln نتيجة",
     "other": "أفضل %Ln نتيجة"
   },
+  "Best matches": "أفضل التطابقات",
   "Both Libraries": "كلتا المكتبتين",
   "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
     "zero": "تصفّح %Ln صورة دون اتصال. لا يزال بإمكان أي شخص يستخدم حساب الكمبيوتر هذا رؤيتها.",
@@ -1083,6 +1085,7 @@
   "Months": "الأشهر",
   "Months run from 1 to 12": "الأشهر من 1 إلى 12",
   "More": "المزيد",
+  "More matches": "تطابقات أخرى",
   "Most Photos": "الأكثر صورًا",
   "Move %1 to Recently Deleted?": "نقل %1 إلى المحذوفة مؤخرًا؟",
   "Move %Ln photos to Recently Deleted?": {
@@ -1126,6 +1129,7 @@
   "No Shared Library photos here": "لا توجد هنا صور من المكتبة المشتركة",
   "No app chooser is available, so %1 was sent to its default app.": "لا يتوفر منتقي تطبيقات، لذا أُرسل %1 إلى تطبيقه الافتراضي.",
   "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "لا يتوفر منتقي تطبيقات. ثبّت xdg-desktop-portal وواجهة خلفية لسطح مكتبك، مثل xdg-desktop-portal-gtk أو xdg-desktop-portal-kde، ثم حاول مجددًا.",
+  "No clear match. These photos come closest.": "لا يوجد تطابق واضح. هذه أقرب الصور.",
   "No deletions to review": "لا توجد عمليات حذف للمراجعة",
   "No favorite photos yet": "لا توجد صور مفضلة بعد",
   "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "لا يتوفر منتقي ملفات. ثبّت xdg-desktop-portal وواجهة خلفية لسطح مكتبك، مثل xdg-desktop-portal-gtk أو xdg-desktop-portal-kde، ثم حاول مجددًا.",

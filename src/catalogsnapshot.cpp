@@ -227,11 +227,9 @@ void GridPhotos::add(const LightAsset &a) {
 
 void CatalogSnapshot::rebuildDays() {
     days.clear();
-    if (nearbyFrom >= size())
-        nearbyFrom = -1;
-    const int partialEnd = nearbyFrom < 0 ? size() : nearbyFrom;
-    if (partialFrom >= partialEnd)
-        partialFrom = -1;
+    for (qsizetype i = 0; i < below.size(); ++i)
+        below[i].count = (i + 1 < below.size() ? below[i + 1].first : size()) - below[i].first;
+    below.removeIf([](const DayGroup &group) { return group.count == 0; });
     const int n = ownCount();
     if (ranked && n > 0)
         days = {DayGroup{0, 0, n}};
@@ -242,10 +240,7 @@ void CatalogSnapshot::rebuildDays() {
         days.push_back(DayGroup{items[i].localDay, i, end - i});
         i = end;
     }
-    if (partialFrom >= 0)
-        days.push_back(DayGroup{kPartialDay, partialFrom, partialEnd - partialFrom});
-    if (nearbyFrom >= 0)
-        days.push_back(DayGroup{kNearbyDay, nearbyFrom, size() - nearbyFrom});
+    days += below;
     belowByDate.resize(size() - n);
     std::iota(belowByDate.begin(), belowByDate.end(), n);
     std::sort(belowByDate.begin(), belowByDate.end(), [this](int a, int b) { return gridOrderBefore(photo(a), photo(b)); });
@@ -440,20 +435,27 @@ SnapshotPtr pickHits(const CatalogSnapshot &library, const SearchHits &hits, int
     out->text = library.text;
     out->maxRowid = library.maxRowid;
     const auto [minDay, maxDay] = dayRange(firstDay, lastDay);
-    static const PhotoKeys kNone;
-    const PhotoKeys &own = hits.keys, &partial = hits.partial ? hits.partial->keys : kNone, &around = hits.nearby ? hits.nearby->keys : kNone;
-    const PhotoKeys::Lookup lookup(own), lookupPartial(partial), lookupAround(around);
+    const PhotoKeys &own = hits.keys;
+    const PhotoKeys::Lookup lookup(own);
     qsizetype found = 0, next = 0; // the hits are newest first too: mostly the next one
-    const qsizetype belowCount = partial.size() + around.size();
-    qsizetype foundBelow = 0;
-    std::vector<int> below(size_t(belowCount), -1); // where each is in the library: the partial ones, then those around
-    const auto findBelow = [&](std::string_view source, std::string_view id) {
-        if (const qsizetype at = lookupPartial.find(source, id); at >= 0)
-            return at;
-        const qsizetype at = lookupAround.find(source, id);
-        return at < 0 ? at : partial.size() + at;
+    struct Below {
+        PhotoKeys::Lookup lookup;
+        std::vector<int> at; // where each is in the library
     };
-    for (qsizetype i = 0; i < library.items.size() && (found < own.size() || foundBelow < belowCount); ++i) {
+    std::vector<Below> below;
+    qsizetype missingBelow = 0;
+    for (const SearchHits::Group &group : hits.below) {
+        below.push_back({PhotoKeys::Lookup(group.hits->keys), std::vector<int>(size_t(group.hits->keys.size()), -1)});
+        missingBelow += group.hits->keys.size();
+    }
+    const auto findBelow = [&](std::string_view source, std::string_view id) -> int * {
+        for (Below &group : below) {
+            if (const qsizetype at = group.lookup.find(source, id); at >= 0)
+                return &group.at[size_t(at)];
+        }
+        return nullptr;
+    };
+    for (qsizetype i = 0; i < library.items.size() && (found < own.size() || missingBelow > 0); ++i) {
         const GridPhoto photo = library.photo(int(i));
         const std::string_view source = photo.source(), id = photo.field(GridText::AssetId);
         const bool wanted = photo.localDay >= minDay && photo.localDay <= maxDay;
@@ -462,26 +464,23 @@ SnapshotPtr pickHits(const CatalogSnapshot &library, const SearchHits &hits, int
             next = at + 1;
             if (wanted)
                 out->items.push_back(library.items.at(i));
-        } else if (const qsizetype to = foundBelow < belowCount ? findBelow(source, id) : -1; to >= 0) {
-            ++foundBelow;
+        } else if (int *at = missingBelow > 0 ? findBelow(source, id) : nullptr) {
+            --missingBelow;
             if (wanted)
-                below[size_t(to)] = int(i);
+                *at = int(i);
         }
     }
-    if (found < own.size() || foundBelow < belowCount)
+    if (found < own.size() || missingBelow > 0)
         return nullptr;
     out->ranked = hits.ranked;
     out->nearbyTown = hits.nearbyTown;
-    const auto add = [&](qsizetype from, qsizetype to) {
-        for (; from < to; ++from) {
-            if (const int at = below[size_t(from)]; at >= 0)
+    for (size_t group = 0; group < below.size(); ++group) {
+        out->beginBelow(hits.below[group].day);
+        for (const int at : below[group].at) {
+            if (at >= 0)
                 out->items.push_back(library.items.at(at));
         }
-    };
-    out->partialFrom = out->size();
-    add(0, partial.size());
-    out->nearbyFrom = out->size();
-    add(partial.size(), belowCount);
+    }
     out->rebuildDays();
     out->loaded = out->size();
     out->revision = library.revision;

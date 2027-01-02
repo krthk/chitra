@@ -1,6 +1,6 @@
 // The best matches of a description (#994): what the reader, a second model, says of the first photos of the ranked list,
 // and the order that gives. A photo it confirms moves to the front; none is ever left out. Pure functions, for
-// `chitra search --check`.
+// `chitra search --check` and SearchController.
 
 #pragma once
 

@@ -299,10 +299,12 @@
   "Back to Favorites": "Terug naar Favorieten",
   "Back to Places": "Terug naar Plaatsen",
   "Back to photo": "Terug naar foto",
+  "Best": "Beste",
   "Best %Ln matches": {
     "one": "Beste resultaat",
     "other": "Beste %Ln resultaten"
   },
+  "Best matches": "Beste overeenkomsten",
   "Both Libraries": "Beide bibliotheken",
   "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
     "one": "Bekijk %Ln foto offline. Iedereen die dit computeraccount gebruikt, kan die nog zien.",
@@ -711,6 +713,7 @@
   "Months": "Maanden",
   "Months run from 1 to 12": "Maanden lopen van 1 tot 12",
   "More": "Meer",
+  "More matches": "Meer overeenkomsten",
   "Most Photos": "Meeste foto's",
   "Move %1 to Recently Deleted?": "%1 verplaatsen naar Recent verwijderd?",
   "Move %Ln photos to Recently Deleted?": {
@@ -746,6 +749,7 @@
   "No Shared Library photos here": "Geen foto's uit de gedeelde bibliotheek hier",
   "No app chooser is available, so %1 was sent to its default app.": "Geen appkiezer beschikbaar, dus %1 is naar de standaardapp gestuurd.",
   "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "Geen appkiezer beschikbaar. Installeer xdg-desktop-portal en een backend voor je desktop, zoals xdg-desktop-portal-gtk of xdg-desktop-portal-kde, en probeer het opnieuw.",
+  "No clear match. These photos come closest.": "Geen duidelijke overeenkomst. Deze foto’s komen het dichtst in de buurt.",
   "No deletions to review": "Geen verwijderingen om te bekijken",
   "No favorite photos yet": "Nog geen favoriete foto's",
   "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "Geen bestandskiezer beschikbaar. Installeer xdg-desktop-portal en een backend voor je desktop, zoals xdg-desktop-portal-gtk of xdg-desktop-portal-kde, en probeer het opnieuw.",

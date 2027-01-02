@@ -422,7 +422,7 @@ class ShowcaseTests(unittest.TestCase):
     def test_search_presets_answer_with_photos_of_the_library(self):
         showcase = load_showcase()
         with tempfile.TemporaryDirectory() as tmp:
-            for name in ("search", "search-person", "similar", "search-no-index"):
+            for name in ("search", "search-person", "search-best", "similar", "search-no-index"):
                 session = Path(tmp) / name
                 showcase.build_showcase_profile(ROOT, session)
                 found = showcase.VIEW_PRESETS[name].get("found")

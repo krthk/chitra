@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <utility>
 
 #include "indexreader.h"
@@ -131,6 +132,34 @@ const query::Matches &firstPart(const query::Found &found) {
     return !found.photos.photos.isEmpty() ? found.photos : !found.partial.photos.isEmpty() ? found.partial : found.nearby;
 }
 
+// A photo of `keys`, its source and id with this between.
+QString keyAt(const PhotoKeys &keys, qsizetype at, QChar between) {
+    const std::string_view source = keys.source(at), id = keys.id(at);
+    return QString::fromUtf8(source.data(), qsizetype(source.size())) + between + QString::fromUtf8(id.data(), qsizetype(id.size()));
+}
+
+// A ranking in two groups: the photos at these places, in that order, and then the others as they were. Those below follow.
+SearchHitsPtr confirmedApart(const SearchHits &found, const QList<qsizetype> &places) {
+    QList<qsizetype> all(found.keys.size());
+    std::iota(all.begin(), all.end(), 0);
+    all = confirmedFirst(all, places);
+    const auto group = [&](qsizetype from, qsizetype to) {
+        auto hits = std::make_shared<SearchHits>();
+        hits->ranked = true;
+        for (; from < to; ++from)
+            hits->keys.add(found.keys.source(all[from]), found.keys.id(all[from]));
+        return hits;
+    };
+    auto out = std::make_shared<SearchHits>();
+    out->ranked = true;
+    out->below.push_back({kBestDay, group(0, places.size())});
+    if (places.size() < all.size())
+        out->below.push_back({kMoreDay, group(places.size(), all.size())});
+    out->below.insert(out->below.end(), found.below.begin(), found.below.end());
+    out->nearbyTown = found.nearbyTown;
+    return out;
+}
+
 } // namespace
 
 SearchController::SearchController(const IndexQuestion::Paths &paths, QObject *parent) : QObject(parent), m_paths(paths) {
@@ -140,6 +169,28 @@ SearchController::SearchController(const IndexQuestion::Paths &paths, QObject *p
     m_namesPool.setExpiryTimeout(1000);
     connect(&m_helper, &DescriptionHelper::answered, this, &SearchController::findInIndex);
     connect(&m_helper, &DescriptionHelper::failed, this, &SearchController::end);
+    m_checkWait.setSingleShot(true);
+    m_checkWait.setInterval(kCheckWait);
+    connect(&m_checker, &CheckHelper::answered, this, &SearchController::checked);
+    connect(&m_checker, &CheckHelper::failed, this, [this](IndexProblem problem, const QString &detail) {
+        if (problem == IndexProblem::NoChecker)
+            m_missedChecks = kMostMissed;
+        else if (problem != IndexProblem::GpuBusy) // which passes, and is told at once
+            ++m_missedChecks;
+        showUnchecked(detail);
+    });
+    // It started with a search that hasn't asked it anything, and may not.
+    connect(&m_checker, &CheckHelper::failedUnasked, this, [this](IndexProblem problem, const QString &detail) {
+        if (problem != IndexProblem::NoChecker) // a check that is asked for will say so
+            return;
+        m_missedChecks = kMostMissed;
+        m_checkCommand.reset();
+        emit logged(QStringLiteral("Search not checked: %1").arg(detail));
+    });
+    connect(&m_checkWait, &QTimer::timeout, this, [this] {
+        ++m_missedChecks;
+        showUnchecked(QStringLiteral("no answer yet"));
+    });
 }
 
 SearchController::~SearchController() {
@@ -246,7 +297,20 @@ void SearchController::setLibrary(Library library) {
         emit resultChanged();
 }
 
+void SearchController::setChecking(bool on) {
+    if (std::exchange(m_checking, on) == on)
+        return;
+    m_missedChecks = 0;
+    if (on)
+        return;
+    m_checkCommand.reset();
+    m_checker.end();
+    if (m_unchecked)
+        endWith(takeUnchecked());
+}
+
 void SearchController::catalogChanged() {
+    m_checker.forget();
     m_namesOutdated = true;
     if (m_suggestions)
         m_suggestions->catalogChanged(); // the shelf has its names read again when it next opens
@@ -255,6 +319,7 @@ void SearchController::catalogChanged() {
 }
 
 void SearchController::indexChanged() {
+    m_checker.forget();
     if (m_suggestions)
         m_suggestions->indexChanged(); // the people's numbers, and their order, when it next opens
 }
@@ -539,6 +604,12 @@ void SearchController::show(SearchResultPtr result) {
         emit resultChanged();
 }
 
+void SearchController::runAgain() {
+    m_again = m_running;
+    if (m_unchecked) // nobody will see what is being checked: not one more wait for that first
+        endWith(takeUnchecked());
+}
+
 void SearchController::cancel() {
     show(m_shown);
 }
@@ -574,6 +645,9 @@ void SearchController::drop() {
     m_found.reset();
     m_waiting.reset();
     m_helper.stop();
+    m_checkCommand.reset();
+    if (m_unchecked)
+        takeUnchecked();
 }
 
 // Both take their own copies: what they are given may be the pick, which drop() forgets.
@@ -609,12 +683,13 @@ void SearchController::start(SearchQuery query) {
     m_runsWithChips = !query.chips.isEmpty();
     emit superseded();
     const int generation = m_generation;
-    m_pool.start([this, generation, query = std::move(query), paths = m_paths] {
+    m_pool.start([this, generation, query = std::move(query), paths = m_paths, checks = mayCheck()] {
         QString error;
         // Only a description needs the worker, for its vector.
         const bool asks = !query.text.isEmpty(), byWords = has(query, SearchChip::Words);
         const bool indexed = asks || byWords || has(query, SearchChip::Person) || query.similar();
         IndexQuestion::Prepared prepared;
+        std::optional<indexworker::Command> check;
         bool nobody = false; // goes by that name any more: no photo matches
         if (indexed && paths.sampleLibrary) {
             prepared.problem = IndexProblem::SampleLibrary;
@@ -632,8 +707,12 @@ void SearchController::start(SearchQuery query) {
                 prepared = {indexProblemOf(index.failure().code), index.failure().message, {}};
                 nobody = prepared.problem == IndexProblem::None;
             }
+            if (checks && prepared.problem == IndexProblem::None && !nobody) {
+                if (const auto checker = IndexQuestion::prepare(CheckHelper::arguments(), paths); checker.problem == IndexProblem::None)
+                    check = checker.command;
+            }
         }
-        QMetaObject::invokeMethod(this, [this, generation, query, prepared, nobody, indexed, asks] {
+        QMetaObject::invokeMethod(this, [this, generation, query, prepared, check, nobody, indexed, asks] {
             if (generation != m_generation)
                 return;
             setQuery(query);
@@ -649,7 +728,11 @@ void SearchController::start(SearchQuery query) {
             } else if (!asks) {
                 endWith({m_query, nullptr, false, IndexProblem::None, {}});
             } else {
-                m_helper.ask(query.text, prepared.command);
+                if (check && mayCheck()) { // its model loads while the description is looked at
+                    m_checkCommand = check;
+                    m_checker.startEarly(*check);
+                }
+                m_helper.ask(query.text, prepared.command); // may answer at once
             }
         }, Qt::QueuedConnection);
     });
@@ -781,23 +864,70 @@ void SearchController::showHits(int generation, const query::Found &found, bool 
     const query::Matches &first = firstPart(found);
     // Only photos below its own: there is no day to show.
     const auto all = hitsOf(found.photos, ranked || (found.photos.photos.isEmpty() && !first.photos.isEmpty()));
-    if (!found.partial.photos.isEmpty())
-        all->partial = hitsOf(found.partial, true);
-    if (!found.nearby.photos.isEmpty()) {
-        all->nearby = hitsOf(found.nearby, true);
-        all->nearbyTown = nearbyTown;
+    for (const auto &[day, matches] : {std::pair{kPartialDay, &found.partial}, {kNearbyDay, &found.nearby}}) {
+        if (!matches->photos.isEmpty())
+            all->below.push_back({day, hitsOf(*matches, true)});
     }
+    all->nearbyTown = nearbyTown;
     const SearchHitsPtr hits = all;
     const QString cover = first.photos.isEmpty() ? QString() : first.photos.first().source + QLatin1Char('|') + first.photos.first().id;
     const bool capped = ranked && std::max({found.photos.total, found.partial.total, found.nearby.total}) > kMaxRanked;
     QMetaObject::invokeMethod(this, [this, generation, hits, capped, weak = !first.weakPeople.isEmpty(), error, cover, unlocated, look, absentPlace] {
         if (generation != m_generation)
             return;
-        if (!error.isEmpty())
+        if (!error.isEmpty()) {
             end(IndexProblem::Failed, error);
+            return;
+        }
+        SearchResult result{m_query, hits, capped, IndexProblem::None, {}, weak, Library::Both, cover, unlocated, look, absentPlace};
+        if (m_checkCommand && hits->keys.size() > 0 && !m_again)
+            check(std::move(result));
         else
-            endWith({m_query, hits, capped, IndexProblem::None, {}, weak, Library::Both, cover, unlocated, look, absentPlace});
+            endWith(std::move(result));
     }, Qt::QueuedConnection);
+}
+
+// The photos that are on screen stay until the answer, or the end of the wait: what is shown isn't put in another order.
+void SearchController::check(SearchResult result) {
+    QStringList photos;
+    for (qsizetype at = 0; at < std::min<qsizetype>(result.hits->keys.size(), kCheckedPhotos); ++at)
+        photos << keyAt(result.hits->keys, at, QLatin1Char(':'));
+    const QString text = result.query.text;
+    m_unchecked = std::move(result);
+    m_checkBegan = rec::now();
+    m_checkWait.start();
+    m_checker.ask(text, photos, *m_checkCommand); // may answer, or fail, at once
+}
+
+SearchResult SearchController::takeUnchecked() {
+    m_checkWait.stop();
+    m_checker.stop(); // it may still be looking: for nobody
+    return *std::exchange(m_unchecked, std::nullopt);
+}
+
+void SearchController::checked(const QByteArray &answer) {
+    SearchResult result = takeUnchecked();
+    m_missedChecks = 0;
+    const QList<Likely> first = CheckHelper::likely(answer);
+    const auto lookedAt = first.size() - first.count(Likely());
+    const QList<qsizetype> places = confirmedPlaces(first);
+    if (lookedAt > 0) // else no photo's image was here
+        result.confirmed = int(places.size());
+    if (!places.isEmpty()) {
+        result.hits = confirmedApart(*result.hits, places);
+        if (places.first() != 0) { // the picture of a recent search is its first photo
+            result.cover = keyAt(result.hits->below.front().hits->keys, 0, QLatin1Char('|'));
+            result.look = {};
+        }
+    }
+    if (rec::on())
+        rec::log(QStringLiteral("Search checked in %1 ms: %2 of %3 confirmed").arg((rec::now() - m_checkBegan) / 1000000).arg(places.size()).arg(lookedAt));
+    endWith(std::move(result));
+}
+
+void SearchController::showUnchecked(const QString &why) {
+    emit logged(QStringLiteral("Search not checked after %1 ms: %2").arg((rec::now() - m_checkBegan) / 1000000).arg(why));
+    endWith(takeUnchecked());
 }
 
 void SearchController::viewFiltered(const SearchResultPtr &result, const QString &cover) {
