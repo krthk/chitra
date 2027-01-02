@@ -8,11 +8,14 @@
 #include <QElapsedTimer>
 #include <QJsonObject>
 #include <QObject>
+#include <QPointer>
+#include <QSemaphore>
 #include <QString>
 #include <QThreadPool>
 #include <QTimer>
 
 #include <chrono>
+#include <memory>
 
 #include "backendoptions.h"
 #include "indexquestion.h"
@@ -33,6 +36,9 @@ class ReaderJob : public QObject {
 public:
     // How long the worker has to say whether it can be used: a driver may hang. Long, as a busy disk may keep it waiting.
     static constexpr std::chrono::milliseconds kAnswerWait = std::chrono::seconds(120);
+    // And how long `reader get` may print nothing, for the same reason. Long, as it reads up to 4.3 GB between two lines: what
+    // an interrupted download left, or its file and CUDA before the self-check.
+    static constexpr std::chrono::milliseconds kSilence = std::chrono::minutes(15);
 
     // compatible: as it was last told.
     ReaderJob(const IndexQuestion::Paths &paths, BackendOptions::Reader may, const QString &powerSupplies = {}, bool compatible = false,
@@ -48,6 +54,7 @@ public:
     void checkingStopped(); // a search gave up on checks: asks whether the model is still there
     void indexChanged();    // its software may be here now
     void setAnswerWait(std::chrono::milliseconds wait) { m_deadline.setInterval(wait); } // for tests
+    void setSilence(std::chrono::milliseconds wait) { m_silence.setInterval(wait); }     // for tests
 
     bool isReady() const { return m_on && m_state == State::Ready; }
     bool isCompatible() const { return m_compatible; }
@@ -77,6 +84,7 @@ private:
     void goOn(bool ready, After after);
     void takeStatus(const QJsonObject &status);
     void get();
+    bool endRun();
     void readLines();
     void show(const QJsonObject &event);
     void finished();
@@ -98,12 +106,16 @@ private:
     bool m_software = false;    // uv has what it runs on, by the last answer
     bool m_hasIndex = false;    // these three as the last question found them
     bool m_batteryLow = false;  // and the app starts
+    bool m_indexChanged = false; // while it is asked
     After m_after = After::Nothing;
     int m_generation = 0;       // of questions
     IndexQuestion m_question;
     QTimer m_deadline; // while that is out
     indexworker::Command m_get;
     QProcess *m_process = nullptr;
+    QTimer m_silence;              // since its last line, when one is due
+    QPointer<QProcess> m_ending;   // the last one that was killed, and a permit once it is gone
+    std::shared_ptr<QSemaphore> m_ended;
     QElapsedTimer m_began;
     QString m_errorCode, m_errorText;
     QThreadPool m_pool; // one thread, so that a killed run is gone and a removal over before the next question

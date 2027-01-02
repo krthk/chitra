@@ -242,7 +242,14 @@ public:
         else
             QFile::remove(m_dir.filePath("hold-reader"));
     }
-    // The process of every "reader get" so far.
+    // Before it takes the lock and writes anything.
+    void holdReaderStart(bool on) {
+        if (on)
+            write(m_dir.filePath("hold-reader-start"), "");
+        else
+            QFile::remove(m_dir.filePath("hold-reader-start"));
+    }
+    // The process of every "reader get" so far. It may not have made a file yet.
     QList<qint64> readers() const { return pids("reader-pids"); }
     QList<qint64> readerQuestions() const { return pids("reader-status-pids"); } // of every "reader status"
     void finishesOnStop() { write(m_dir.filePath("finishes-on-stop"), ""); }

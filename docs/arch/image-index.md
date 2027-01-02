@@ -412,6 +412,9 @@ one timer runs while the worker is asked.
 - **It asks** `reader status` (offline, so nothing is downloaded) when it is made for the setting, when the switch is turned on, when a search
   gives up on checks, and each time Preferences opens unless the answer is known from a run. Opening Preferences tries nothing again
   that failed. After 120 s without an answer (`kAnswerWait`: a driver may hang, and a busy disk takes its time) the worker is killed, which counts as a failure.
+  So does `reader get` after 15 minutes without a line (`kSilence`). Between two lines it may read 4.3 GB (what an interrupted download left, for
+  its checksum) or the 2.3 GB of its file and CUDA's libraries (the self-check). The bound doesn't count while uv downloads those, which it says
+  nothing of: from `gpu_runtime_download` to the next line, and before the first one when they are known to be missing.
 - **uv can't start it offline** when its cache lacks the worker's software. Without an index that comes with the index. With one, uv's
   cache was cleaned: `reader get`, which isn't offline, brings it back and says what else is wrong.
 - **It runs** `reader get` when the setting is on and the model isn't `ready`, or its packages have left uv's cache
@@ -428,7 +431,7 @@ one timer runs while the worker is asked.
 |---|---|
 | none | It is off, unless asking failed |
 | Needs … | It is on, and can't be used here |
-| Available once your photos are indexed. | It is on, and the worker's software isn't here. Asked again when an index run of the app ends |
+| Available once your photos are indexed. | It is on, and the worker's software isn't here. Asked again when an index run of the app ends, or after the answer if that is still out |
 | Downloading… %1 of %2 | `download`. Without numbers for `gpu_runtime_download`, which doesn't say how much it is, and after `locked`: another process is at it, and the next opening of Preferences asks again |
 | Preparing… | It is on, and the worker is being asked, or makes its file and checks itself |
 | Ready | `setChecking(true)`, which starts with no failed checks. Once it isn't ready any more, `false` |
@@ -446,8 +449,8 @@ one timer runs while the worker is asked.
   once that is saved, or the next start would download it again: `config.toml` may be gone or half written for a moment, and an
   environment variable may be for one start, so then the files stay, and turning it on again finds them. If the folder is a link, only
   the link goes. Closing the app at once still deletes it: `~Backend` does what the save's callback no longer can. A deletion that failed isn't tried again.
-- **Off and on again:** the job's pool has one thread. Off waits there for `reader.lock` if it killed a worker, which lets go of it
-  when it is gone, and the deletion holds it. Only then is `reader status` asked, and after it `reader get` run. A
+- **Off and on again:** the job's pool has one thread. Off waits there until the worker it killed is gone (30 s at most; it may be about to take
+  `reader.lock` and to write), then for that lock, and the deletion holds it. Only then is `reader status` asked, and after it `reader get` run. A
   `reader get` in a terminal keeps the lock: after 3 s the folder is left to it.
 - **Quitting** kills the run at once. Nothing is lost: what was downloaded stays, and `reader get` removes half-made files. If the app is killed,
   the kernel tells uv, which tells the worker.

@@ -1024,6 +1024,29 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Retry goes while the keyboard is on it, as when config.toml says off: its switch has the keyboard then.
+    void preferencesRetryGoesWithoutAClick() {
+        UiHarness ui;
+        ui.reader = chitra::Backend::Options::Reader::Get;
+        QVERIFY(ui.init("check-retry-goes", "en", false, seedMultiYearCatalog));
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.readerIsMissing();
+        worker.readerFails("download_failed", 13);
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), kWorkerMs);
+        auto *toggle = named(ui.root, "settingToggle_search.check");
+        auto *retry = named(ui.root, "settingRetry_search.check");
+        ui.backend->setSetting("search.check", true);
+        QTRY_VERIFY_WITH_TIMEOUT(retry->isVisible(), kWorkerMs);
+        retry->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY(retry->hasActiveFocus());
+        ui.backend->setSetting("search.check", false);
+        QTRY_VERIFY_WITH_TIMEOUT(!retry->isVisible(), kWorkerMs);
+        QVERIFY(toggle->isVisible() && toggle->hasActiveFocus());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // CHITRA_SEARCH_CHECK has it on: the switch is locked, but what failed can be tried again, and the keyboard keeps its place.
     void preferencesRetryUnderTheEnvironment() {
         const QByteArray saved = qgetenv("CHITRA_SEARCH_CHECK");

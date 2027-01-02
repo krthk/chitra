@@ -21,6 +21,7 @@ namespace chitra {
 namespace {
 
 constexpr int kGoneMs = 3000; // a killed process, at most
+constexpr int kEndMs = 30000; // the same where nobody waits: one that hangs in the driver may never go
 // The build whose `reader get` failed for good on this graphics card.
 const QString kBrokenKey = QStringLiteral("search/check_broken");
 
@@ -70,18 +71,45 @@ ReaderJob::ReaderJob(const IndexQuestion::Paths &paths, BackendOptions::Reader m
     connect(&m_question, &IndexQuestion::answered, this,
             [this](const QByteArray &json) { takeStatus(QJsonDocument::fromJson(json).object()); });
     connect(&m_question, &IndexQuestion::failed, this, &ReaderJob::noAnswer);
+    m_silence.setSingleShot(true);
+    m_silence.setInterval(kSilence);
+    connect(&m_silence, &QTimer::timeout, this, [this] {
+        emit logged(QStringLiteral("Getting the model that checks photos ready failed: nothing heard for %1 s").arg(m_silence.interval() / 1000));
+        endRun();
+        setState(State::Broken);
+    });
     if (paths.sampleLibrary)
         m_state = State::SampleLibrary;
 }
 
 ReaderJob::~ReaderJob() {
     m_question.kill();
-    if (m_process) {
-        m_process->disconnect(this);
-        indexworker::kill(*m_process); // nothing is lost: the next run goes on with what is there
-        m_process->waitForFinished(kGoneMs);
-    }
+    endRun(); // nothing is lost: the next run goes on with what is there
+    if (m_ending && !m_ending->waitForFinished(kGoneMs))
+        m_ended->release();
     m_pool.waitForDone();
+}
+
+// Kills the run. What the pool does from now on comes after its end: until then it may still be about to take the lock and
+// to write. False: there was none.
+bool ReaderJob::endRun() {
+    m_silence.stop();
+    QProcess *process = std::exchange(m_process, nullptr);
+    if (!process)
+        return false;
+    process->disconnect(this);
+    process->setParent(QCoreApplication::instance());
+    m_ending = process;
+    m_ended = std::make_shared<QSemaphore>();
+    connect(process, &QProcess::stateChanged, process, [process, ended = m_ended](QProcess::ProcessState state) {
+        if (state == QProcess::NotRunning) { // also when it couldn't start
+            ended->release();
+            process->deleteLater();
+        }
+    });
+    indexworker::kill(*process);
+    m_pool.start([ended = m_ended] { ended->tryAcquire(1, kEndMs); });
+    return true;
 }
 
 QString ReaderJob::statusText() const {
@@ -147,17 +175,11 @@ void ReaderJob::setOn(bool on, bool atStart) {
     m_after = After::Nothing;
     m_deadline.stop();
     m_question.kill();
-    QProcess *process = std::exchange(m_process, nullptr);
-    if (process) {
-        process->disconnect(this);
-        process->setParent(QCoreApplication::instance());
-        connect(process, &QProcess::finished, process, &QObject::deleteLater);
-        indexworker::kill(*process);
-    }
+    const bool killed = endRun();
     setState(std::min(m_state, State::Usable));
     if (wasReady)
         emit readyChanged(); // ends the checker, which has the files open
-    m_pool.start([dataDir = m_paths.dataDir, killed = process != nullptr] {
+    m_pool.start([dataDir = m_paths.dataDir, killed] {
         QSettings(settingsPath(dataDir), QSettings::IniFormat).remove(kBrokenKey);
         if (QFile lock; killed)
             takeLock(dataDir, &lock); // so that the next run finds it free
@@ -203,7 +225,9 @@ void ReaderJob::checkingStopped() {
 }
 
 void ReaderJob::indexChanged() {
-    if (m_state == State::NoSoftware && !m_asking)
+    if (m_asking)
+        m_indexChanged = true; // the answer may be of before
+    else if (m_state == State::NoSoftware)
         ask(/*background=*/true);
 }
 
@@ -211,6 +235,7 @@ void ReaderJob::ask(bool background, bool atStart) {
     if (m_paths.sampleLibrary || m_may == BackendOptions::Reader::Never)
         return;
     m_asking = true;
+    m_indexChanged = false;
     const int generation = ++m_generation;
     m_deadline.stop();
     m_question.kill();
@@ -255,6 +280,8 @@ void ReaderJob::noAnswer(IndexProblem problem, const QString &detail) {
     } else if (!m_hasIndex) {
         setCompatible(false);
         setState(State::NoSoftware); // it comes with the index
+        if (m_indexChanged)
+            ask(/*background=*/true);
     } else { // uv's cache was cleaned. `reader get` isn't offline: it brings that back, and says what else is wrong
         m_missing = 0;
         m_software = false;
@@ -315,12 +342,20 @@ void ReaderJob::get() {
     });
     emit logged(QStringLiteral("Getting the model that checks photos ready: %1 MB to download").arg(m_missing / 1'000'000));
     m_began.start();
+    if (m_software) // else uv downloads first, and says nothing of it
+        m_silence.start();
     m_process->start();
 }
 
 void ReaderJob::readLines() {
-    while (m_process && m_process->canReadLine())
-        show(QJsonDocument::fromJson(m_process->readLine()).object());
+    while (m_process && m_process->canReadLine()) {
+        const QJsonObject event = QJsonDocument::fromJson(m_process->readLine()).object();
+        if (event.value(QStringLiteral("event")).toString() == QLatin1String("gpu_runtime_download"))
+            m_silence.stop(); // up to 2.4 GB without a line. uv gives up by itself when nothing comes
+        else
+            m_silence.start();
+        show(event);
+    }
 }
 
 void ReaderJob::show(const QJsonObject &event) {
@@ -344,6 +379,7 @@ void ReaderJob::finished() {
     QProcess *process = std::exchange(m_process, nullptr);
     if (!process)
         return;
+    m_silence.stop();
     process->deleteLater();
     const bool ran = process->error() != QProcess::FailedToStart && process->exitStatus() == QProcess::NormalExit;
     if (ran && process->exitCode() == 0) {

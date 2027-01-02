@@ -528,17 +528,20 @@ Item {
                                             }
                                             SecondaryButton {
                                                 objectName: "settingRetry_" + row.modelData
-                                                visible: row.shown.job?.failed ?? false
+                                                readonly property bool failed: row.shown.job?.failed ?? false
+                                                visible: failed
                                                 text: qsTr("Retry")
                                                 Accessible.name: qsTr("Retry")
                                                 Accessible.description: row.shown.job?.statusText ?? ""
-                                                onClicked: {
-                                                    // This button goes. A locked switch takes no focus.
-                                                    if (boolToggle.enabled)
+                                                onClicked: row.shown.job.retry()
+                                                // As it goes, by a click or not, the keyboard gets another place. A locked switch takes no focus.
+                                                onFailedChanged: {
+                                                    if (failed || !activeFocus)
+                                                        return
+                                                    if (boolToggle.enabled && boolToggle.visible)
                                                         row.focusControl(Qt.OtherFocusReason)
                                                     else
                                                         root.focusSections()
-                                                    row.shown.job.retry()
                                                 }
                                             }
                                             Hint {

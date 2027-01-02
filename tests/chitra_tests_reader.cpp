@@ -233,7 +233,10 @@ private slots:
         QSemaphore rest;
         library.opts.afterLoaderFirstPart = [&rest] { rest.acquire(); };
         library.backend = std::make_unique<chitra::Backend>(library.opts, nullptr);
-        const auto release = qScopeGuard([&rest] { rest.release(100); });
+        const auto release = qScopeGuard([&] { // its thread is done with the semaphore before that goes
+            rest.release(100);
+            library.backend.reset();
+        });
         // The first photos are on screen: nothing else has begun.
         QCOMPARE(library.backend->rowModel()->loadedCount(), chitra::CatalogLoader::kFirstPartRows);
         library.backend->setSetting("slideshow.interval_s", 7); // nor does a setting begin it
@@ -541,6 +544,10 @@ private slots:
         QVERIFY(library.make() && library.turnOn() && library.start());
         QTRY_COMPARE_WITH_TIMEOUT(library.status(), QString("Ready"), kWorkerMs);
         QSemaphore busy;
+        const auto release = qScopeGuard([&] {
+            busy.release(100);
+            library.backend.reset();
+        });
         for (int i = 0; i < pool->maxThreadCount(); ++i)
             pool->start([&busy] { busy.acquire(); });
         library.backend->setSetting("search.check", false);
@@ -591,6 +598,102 @@ private slots:
         QCOMPARE(job.statusText(), QString());
         QVERIFY(job.isCompatible() && !job.hasFailed());
         QCOMPARE(worker.asked(), QStringList({"reader status", "reader status"}));
+    }
+
+    // The index got ready while the worker was asked, which was before that.
+    void anIndexDuringTheQuestionHasItAskedAgain() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.removeIndex();
+        worker.readerStatus({{"exit", 2}});
+        worker.hold(true);
+        chitra::ReaderJob job({dir.path(), dir.path(), false}, Reader::Get);
+        job.look();
+        QTRY_COMPARE_WITH_TIMEOUT(worker.readerQuestions().size(), 1, kWorkerMs);
+        worker.makeIndex();
+        job.indexChanged();
+        worker.hold(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!job.isAsking(), kWorkerMs);
+        QCOMPARE(job.statusText(), QString());
+        QCOMPARE(worker.asked(), QStringList({"reader status", "reader status"}));
+    }
+
+    // Turned off as the worker starts: it can't be killed yet, and goes on to make its files. They are deleted all the same.
+    void turnedOffAsItStartsNothingIsLeft() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.readerIsMissing();
+        worker.readerGets({});
+        worker.holdReaderStart(true);
+        worker.holdReader(true);
+        const QString model = dir.filePath("models/qwen3-vl-reranker-2b");
+        QVERIFY(QDir().mkpath(model));
+        chitra::ReaderJob job({dir.path(), dir.path(), false}, Reader::Get);
+        job.setOn(true);
+        QProcess *run = nullptr;
+        for (QDeadlineTimer wait(kWorkerMs); !run && !wait.hasExpired(); run = job.findChild<QProcess *>(QString(), Qt::FindDirectChildrenOnly))
+            QCoreApplication::processEvents();
+        QVERIFY(run);
+        QCOMPARE(run->state(), QProcess::Starting);
+        job.setOn(false);
+        job.removeModel();
+        // The window is busy, and so doesn't hear that it has started.
+        const auto comes = [](const auto &is) {
+            for (QDeadlineTimer wait(kWorkerMs); !is() && !wait.hasExpired();)
+                QThread::msleep(1);
+            return is();
+        };
+        QVERIFY(comes([&] { return worker.readers().size() == 1; }));
+        QVERIFY(QFile::exists(model)); // not touched before the worker is gone
+        worker.holdReaderStart(false);
+        QVERIFY(comes([&] { return QFile::exists(model + "/revision/model.safetensors.part"); }));
+        QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(worker.readers().first()), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(model), kWorkerMs);
+
+        worker.holdReader(false);
+        job.setOn(true);
+        QTRY_COMPARE_WITH_TIMEOUT(job.statusText(), QString("Ready"), kWorkerMs);
+        QCOMPARE(worker.asked(), QStringList({"reader status", "reader get", "reader status", "reader get"}));
+    }
+
+    // The driver hangs in the self-check, say: it is given up on and killed, what is there stays, and Retry goes on.
+    void aRunThatSaysNothingIsGivenUp() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.readerIsMissing();
+        worker.readerGets({QJsonObject{{"event", "start"}, {"stage", "reader"}}});
+        worker.holdReader(true);
+        chitra::ReaderJob job({dir.path(), dir.path(), false}, Reader::Get);
+        job.setOn(true);
+        const QString part = dir.filePath("models/qwen3-vl-reranker-2b/revision/model.safetensors.part");
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(part), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(job.statusText(), QString("Preparing…"), kWorkerMs);
+        job.setSilence(std::chrono::milliseconds(0)); // the time is over
+        QTRY_COMPARE_WITH_TIMEOUT(job.statusText(), QString("Couldn’t set up checking. See Diagnostics."), kWorkerMs);
+        QVERIFY(job.hasFailed());
+        QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(worker.readers().first()), kWorkerMs);
+        QVERIFY(QFile::exists(part));
+        job.setSilence(chitra::ReaderJob::kSilence);
+        worker.holdReader(false);
+        job.retry();
+        QTRY_COMPARE_WITH_TIMEOUT(job.statusText(), QString("Ready"), kWorkerMs);
+        QCOMPARE(worker.asked(), QStringList({"reader status", "reader get", "reader status", "reader get"}));
+    }
+
+    // Packages of 2.4 GB can take an hour, and uv says nothing meanwhile.
+    void aSilentDownloadOfPackagesIsWaitedFor() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.readerStatus({{"usable", true}, {"ready", false}, {"missing_bytes", 0}, {"runtime_downloaded", true}}); // so it begins with "Preparing…"
+        worker.readerGets({QJsonObject{{"event", "gpu_runtime_download"}}});
+        worker.holdReader(true);
+        chitra::ReaderJob job({dir.path(), dir.path(), false}, Reader::Get);
+        job.setOn(true);
+        QTRY_COMPARE_WITH_TIMEOUT(job.statusText(), QString("Downloading…"), kWorkerMs);
+        job.setSilence(std::chrono::milliseconds(0));
+        QCoreApplication::processEvents();
+        worker.holdReader(false);
+        QTRY_COMPARE_WITH_TIMEOUT(job.statusText(), QString("Ready"), kWorkerMs);
     }
 
     // It rests as the index does, but not when the user wants it.
@@ -764,6 +867,8 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(library.worker->readers().size(), 1, 2 * kWorkerMs);
         const qint64 reader = library.worker->readers().first();
         QVERIFY(SearchWorker::lives(reader));
+        const QString part = library.model() + "/revision/model.safetensors.part";
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(part), kWorkerMs); // which comes after that
         if (killed)
             app.kill();
         else
@@ -771,7 +876,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(reader), kWorkerMs);
         if (killed)
             QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, kWorkerMs);
-        QVERIFY(QFile::exists(library.model() + "/revision/model.safetensors.part")); // the next start goes on with it
+        QVERIFY(QFile::exists(part)); // the next start goes on with it
         library.worker->holdReader(false);
         QVERIFY(library.start());
         QTRY_COMPARE_WITH_TIMEOUT(library.status(), QString("Ready"), kWorkerMs);
