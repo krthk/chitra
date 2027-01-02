@@ -219,6 +219,7 @@ private:
     void check(SearchResult result); // asks about its first photos, and keeps it until then
     void checked(const QByteArray &answer);
     void showUnchecked(const QString &why); // as they were found: the check failed
+    bool mayCheck() const { return m_checking && m_missedChecks < kMostMissed; }
     SearchResult takeUnchecked();
 
     const IndexQuestion::Paths m_paths;

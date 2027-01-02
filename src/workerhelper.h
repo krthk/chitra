@@ -30,6 +30,8 @@ class WorkerHelper : public QObject {
 public:
     // From the question to its answer, the start and the model from a slow disk included. Past that it hangs.
     static constexpr std::chrono::milliseconds kDeadline = std::chrono::seconds(60);
+    // Without a question. A healthy helper has ended by itself before (SERVE_IDLE_SECONDS, 90): past that it hangs.
+    static constexpr std::chrono::milliseconds kMostIdle = std::chrono::seconds(120);
 
     ~WorkerHelper() override;
 
@@ -37,13 +39,15 @@ public:
     void startEarly(const indexworker::Command &command);
     void stop() { m_wanted.reset(); } // no answer will come; the helper stays
     void end(); // nor does the helper stay, until it is asked again
+    void forget() { m_recent.clear(); m_outdated = true; } // what the answers were about has changed
 
 signals:
     void answered(const QByteArray &json); // the line the worker printed
     void failed(chitra::IndexProblem problem, const QString &detail);
+    void failedUnasked(chitra::IndexProblem problem, const QString &detail); // it said so while nobody waited for an answer
 
 protected:
-    WorkerHelper(QObject *parent, std::chrono::milliseconds deadline);
+    WorkerHelper(QObject *parent, std::chrono::milliseconds deadline, std::chrono::milliseconds mostIdle);
     // `request` is the line the worker gets, its "text" what the user wrote. Replaces the one before, if that still
     // waits. `command` starts the helper, if none runs. May answer at once: recent answers are remembered.
     void askFor(const QJsonObject &request, const indexworker::Command &command);
@@ -67,7 +71,9 @@ private:
     indexworker::Command m_command;
     QProcess *m_process = nullptr;
     bool m_proven = false; // it has answered before
+    bool m_outdated = false; // forget() came after the question was sent: its answer isn't remembered
     QTimer m_deadline;     // runs only while the helper has a question
+    QTimer m_idle;         // and this one only while it has none
     QList<std::pair<QJsonObject, QByteArray>> m_recent; // questions and their answers, newest first
 };
 
@@ -77,7 +83,8 @@ public:
     // The worker's arguments, for IndexQuestion::prepare().
     static QStringList arguments();
 
-    explicit DescriptionHelper(QObject *parent = nullptr, std::chrono::milliseconds deadline = kDeadline) : WorkerHelper(parent, deadline) {}
+    explicit DescriptionHelper(QObject *parent = nullptr, std::chrono::milliseconds deadline = kDeadline, std::chrono::milliseconds mostIdle = kMostIdle)
+        : WorkerHelper(parent, deadline, mostIdle) {}
     void ask(const QString &description, const indexworker::Command &command);
 
 private:
@@ -91,7 +98,8 @@ public:
     // How likely each photo answers the question, in the order asked. Empty when it isn't an answer.
     static QList<Likely> likely(const QByteArray &json);
 
-    explicit CheckHelper(QObject *parent = nullptr, std::chrono::milliseconds deadline = kDeadline) : WorkerHelper(parent, deadline) {}
+    explicit CheckHelper(QObject *parent = nullptr, std::chrono::milliseconds deadline = kDeadline, std::chrono::milliseconds mostIdle = kMostIdle)
+        : WorkerHelper(parent, deadline, mostIdle) {}
     // photos: at least one, each as "source:id".
     void ask(const QString &text, const QStringList &photos, const indexworker::Command &command);
 

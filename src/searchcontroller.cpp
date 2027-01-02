@@ -179,6 +179,14 @@ SearchController::SearchController(const IndexQuestion::Paths &paths, QObject *p
             ++m_missedChecks;
         showUnchecked(detail);
     });
+    // It started with a search that hasn't asked it anything, and may not.
+    connect(&m_checker, &CheckHelper::failedUnasked, this, [this](IndexProblem problem, const QString &detail) {
+        if (problem != IndexProblem::NoChecker) // a check that is asked for will say so
+            return;
+        m_missedChecks = kMostMissed;
+        m_checkCommand.reset();
+        emit logged(QStringLiteral("Search not checked: %1").arg(detail));
+    });
     connect(&m_checkWait, &QTimer::timeout, this, [this] {
         ++m_missedChecks;
         showUnchecked(QStringLiteral("no answer yet"));
@@ -302,6 +310,7 @@ void SearchController::setChecking(bool on) {
 }
 
 void SearchController::catalogChanged() {
+    m_checker.forget();
     m_namesOutdated = true;
     if (m_suggestions)
         m_suggestions->catalogChanged(); // the shelf has its names read again when it next opens
@@ -310,6 +319,7 @@ void SearchController::catalogChanged() {
 }
 
 void SearchController::indexChanged() {
+    m_checker.forget();
     if (m_suggestions)
         m_suggestions->indexChanged(); // the people's numbers, and their order, when it next opens
 }
@@ -673,7 +683,7 @@ void SearchController::start(SearchQuery query) {
     m_runsWithChips = !query.chips.isEmpty();
     emit superseded();
     const int generation = m_generation;
-    m_pool.start([this, generation, query = std::move(query), paths = m_paths, checks = m_checking && m_missedChecks < kMostMissed] {
+    m_pool.start([this, generation, query = std::move(query), paths = m_paths, checks = mayCheck()] {
         QString error;
         // Only a description needs the worker, for its vector.
         const bool asks = !query.text.isEmpty(), byWords = has(query, SearchChip::Words);
@@ -718,7 +728,7 @@ void SearchController::start(SearchQuery query) {
             } else if (!asks) {
                 endWith({m_query, nullptr, false, IndexProblem::None, {}});
             } else {
-                if (check && m_checking) { // its model loads while the description is looked at
+                if (check && mayCheck()) { // its model loads while the description is looked at
                     m_checkCommand = check;
                     m_checker.startEarly(*check);
                 }

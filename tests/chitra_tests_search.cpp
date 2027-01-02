@@ -90,7 +90,8 @@ struct CheckedLibrary {
         backend = std::make_unique<chitra::Backend>(opts, nullptr);
         setWait(std::chrono::minutes(10));
         backend->search()->setChecking(true);
-        return QTest::qWaitFor([&] { return backend->rowModel()->loadedCount() == 30; }, kWorkerMs);
+        // With the counts too: they tell the search of a change, which forgets what was checked.
+        return QTest::qWaitFor([&] { return backend->rowModel()->loadedCount() == 30 && backend->wholeLibraryCount() == 30; }, kWorkerMs);
     }
     void rank() {
         QStringList ids;
@@ -3177,6 +3178,68 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QCOMPARE(failed.count(), 0);
     }
 
+    // One that hangs without a question is ended too, or it would keep its memory for as long as the app runs.
+    void checkHelperThatHangsUnaskedIsEnded() {
+        using namespace std::chrono_literals;
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.hold(true);
+        chitra::CheckHelper busy(nullptr, chitra::CheckHelper::kDeadline, 200ms), helper(nullptr, chitra::CheckHelper::kDeadline, 400ms);
+        QSignalSpy busyAnswered(&busy, &chitra::CheckHelper::answered), answered(&helper, &chitra::CheckHelper::answered);
+        QSignalSpy failed(&helper, &chitra::CheckHelper::failed), unasked(&helper, &chitra::CheckHelper::failedUnasked);
+        busy.startEarly(checkCommand(dir));
+        busy.ask("dogs", {"icloud:a"}, checkCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
+        // Its model never loads, and nothing is asked.
+        worker.holdStart(true);
+        helper.startEarly(checkCommand(dir));
+        const qint64 stuck = helper.findChild<QProcess *>()->processId();
+        QVERIFY(SearchWorker::lives(stuck));
+        QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(stuck), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!helper.findChild<QProcess *>(), kWorkerMs);
+        QCOMPARE(answered.count() + failed.count() + unasked.count(), 0);
+        // By then the other one's time was up as well, but it has a question.
+        QVERIFY(SearchWorker::lives(worker.helpers().first()));
+        worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(busyAnswered.count(), 1, kWorkerMs);
+
+        // A question starts another. Left alone after its answer it is ended too: by itself it would stay for 90 seconds.
+        worker.holdStart(false);
+        for (int i = 1; i <= 2; ++i) {
+            helper.ask(QString::number(i), {"icloud:a"}, checkCommand(dir));
+            const qint64 pid = helper.findChild<QProcess *>()->processId();
+            QTRY_COMPARE_WITH_TIMEOUT(answered.count(), i, kWorkerMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(pid), kWorkerMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!helper.findChild<QProcess *>(), kWorkerMs);
+        }
+        QCOMPARE(failed.count() + unasked.count(), 0);
+    }
+
+    // What the answers were about has changed: they are asked for again, also the one that was under way.
+    void checkHelperForgets() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.answer({{"likely", QJsonObject{{"icloud:a", 0.9}}}});
+        chitra::CheckHelper helper;
+        QSignalSpy answered(&helper, &chitra::CheckHelper::answered);
+        const auto ask = [&] { helper.ask("dogs", {"icloud:a"}, checkCommand(dir)); };
+        worker.holdChecks(true);
+        ask();
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
+        helper.forget();
+        worker.holdChecks(false);
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 1, kWorkerMs); // whoever waits still gets it
+        for (int i = 2; i <= 3; ++i) { // the next answer is remembered
+            ask();
+            QTRY_COMPARE_WITH_TIMEOUT(answered.count(), i, kWorkerMs);
+            QCOMPARE(worker.asked().size(), 2);
+        }
+        helper.forget();
+        ask();
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 4, kWorkerMs);
+        QCOMPARE(worker.asked().size(), 3);
+    }
+
     // A photo that had no image to look at may have one the next time.
     void checkHelperDoesNotRememberWhatItCouldNotLookAt() {
         QTemporaryDir dir;
@@ -3513,6 +3576,73 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         library.search()->setChecking(false);
         library.search()->setChecking(true);
         QCOMPARE(library.run("fish"), checked);
+    }
+
+    // #994: the checker starts with the search. If it says at once that the reader isn't there, that is heard also when
+    // nothing is asked: neither this search nor the next starts it again.
+    void aMissingReaderIsNotStartedAgain_data() {
+        QTest::addColumn<bool>("finds");
+        QTest::newRow("photos to check") << true;
+        QTest::newRow("nothing to check") << false;
+    }
+    void aMissingReaderIsNotStartedAgain() {
+        QFETCH(bool, finds);
+        CheckedLibrary library;
+        QVERIFY(library.make());
+        SearchWorker &worker = *library.worker;
+        chitra::SearchController *search = library.search();
+        const QString plain = CheckedLibrary::places(0, 25), checked = "[Best matches] 3 [More matches] " + CheckedLibrary::places(0, 25, {3});
+        const QList<int> ranking = library.ranking;
+        if (!finds)
+            library.ranking.clear();
+        library.rank();
+        worker.checks({{"code", "checker_missing"}, {"exit", 19}, {"early", true}});
+        // It says so before the description has its vector.
+        worker.hold(true);
+        search->run("dogs");
+        QTRY_COMPARE_WITH_TIMEOUT(worker.helpers().size(), 2, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!search->findChild<QProcess *>(), kWorkerMs);
+        QVERIFY(search->isRunning());
+        worker.hold(false);
+        QVERIFY(library.ends());
+        QCOMPARE(library.shown(), finds ? plain : QString());
+        QCOMPARE(search->confirmed(), -1);
+        QCOMPARE(worker.helpers().size(), 2);
+
+        library.ranking = ranking;
+        library.rank();
+        QCOMPARE(library.run("cats"), plain);
+        QCOMPARE(worker.helpers().size(), 2);
+        QCOMPARE(library.checks(), QStringList());
+        QCOMPARE(library.logged().size(), 1);
+        // Turned off and on, it is tried again.
+        library.confirm({{3, 0.9}});
+        search->setChecking(false);
+        search->setChecking(true);
+        QCOMPARE(library.run("fish"), checked);
+        QCOMPARE(worker.helpers().size(), 3);
+    }
+
+    // #994: what was said of the photos holds until they, or what the index knows of them, may have changed.
+    void checksAreForgottenWithTheirPhotos() {
+        CheckedLibrary library;
+        QVERIFY(library.make());
+        const auto best = [](int place) {
+            return QStringLiteral("[Best matches] %1 [More matches] ").arg(place) + CheckedLibrary::places(0, 25, {place});
+        };
+        library.confirm({{3, 0.9}});
+        QCOMPARE(library.run("dogs"), best(3));
+        library.confirm({{5, 0.9}});
+        QCOMPARE(library.run("dogs"), best(3));
+        QCOMPARE(library.checks().size(), 1);
+        library.search()->catalogChanged();
+        QCOMPARE(library.run("dogs"), best(5));
+        library.confirm({{7, 0.9}});
+        library.search()->indexChanged();
+        QCOMPARE(library.run("dogs"), best(7));
+        QCOMPARE(library.checks().size(), 3);
+        // A description means the same in any library.
+        QCOMPARE(library.worker->asked().filter("describe "), QStringList{"describe dogs"});
     }
 
     // #994: no search waits longer than that for its check. What comes later is for the next time.

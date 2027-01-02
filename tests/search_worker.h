@@ -46,6 +46,7 @@ public:
     ~SearchWorker() {
         hold(false);
         holdChecks(false);
+        holdStart(false);
         holdIndex(false);
         holdBuild(false);
         holdStop(false);
@@ -85,6 +86,13 @@ public:
             write(m_dir.filePath("hold-check"), "");
         else
             QFile::remove(m_dir.filePath("hold-check"));
+    }
+    // A helper runs, and never gets to its first question: as if its model didn't load.
+    void holdStart(bool on) {
+        if (on)
+            write(m_dir.filePath("hold-start"), "");
+        else
+            QFile::remove(m_dir.filePath("hold-start"));
     }
     // How many photos each person is in, by id: the first ones of the catalog. -1: nothing to go by. Faces
     // were looked for in all photos, or the first `lookedAt`, as they are now.

@@ -18,12 +18,15 @@ constexpr qsizetype kLongest = 1000; // characters: an agent may send any number
 constexpr QLatin1String kText("text"), kPhotos("photos"); // of a request
 }
 
-WorkerHelper::WorkerHelper(QObject *parent, std::chrono::milliseconds deadline) : QObject(parent) {
+WorkerHelper::WorkerHelper(QObject *parent, std::chrono::milliseconds deadline, std::chrono::milliseconds mostIdle) : QObject(parent) {
     m_deadline.setSingleShot(true);
     m_deadline.setInterval(deadline);
     connect(&m_deadline, &QTimer::timeout, this, [this] {
         broken(IndexProblem::Failed, QStringLiteral("the image index worker doesn't answer"), /*hung=*/true);
     });
+    m_idle.setSingleShot(true);
+    m_idle.setInterval(mostIdle);
+    connect(&m_idle, &QTimer::timeout, this, &WorkerHelper::discard);
 }
 
 // A helper let go of just before counts too. Left running, Qt would warn as it destroys the QProcess.
@@ -53,6 +56,7 @@ void WorkerHelper::startEarly(const indexworker::Command &command) {
         return;
     m_command = command;
     start();
+    send();
 }
 
 void WorkerHelper::end() {
@@ -75,8 +79,14 @@ void WorkerHelper::start() {
 }
 
 void WorkerHelper::send() {
-    if (!m_process || m_sent || !m_wanted)
+    if (!m_process || m_sent)
         return;
+    if (!m_wanted) {
+        m_idle.start();
+        return;
+    }
+    m_idle.stop();
+    m_outdated = false;
     m_sent = m_wanted;
     m_process->write(QJsonDocument(*m_sent).toJson(QJsonDocument::Compact) + '\n');
     m_deadline.start();
@@ -88,7 +98,12 @@ void WorkerHelper::read() {
         IndexProblem problem = IndexProblem::Failed;
         QString detail;
         if (const QJsonObject error = QJsonDocument::fromJson(line).object().value(QStringLiteral("error")).toObject(); !error.isEmpty()) {
-            broken(indexProblemOf(error.value(QStringLiteral("code")).toString()), error.value(QStringLiteral("message")).toString());
+            const bool unasked = !m_wanted;
+            problem = indexProblemOf(error.value(QStringLiteral("code")).toString());
+            detail = error.value(QStringLiteral("message")).toString();
+            broken(problem, detail);
+            if (unasked)
+                emit failedUnasked(problem, detail);
         } else if (!m_sent) {
             broken(IndexProblem::Failed, QStringLiteral("the image index worker said something without being asked"));
         } else if (!isAnswer(*m_sent, line, &problem, &detail)) { // before it is remembered
@@ -97,7 +112,7 @@ void WorkerHelper::read() {
             m_deadline.stop();
             m_proven = true;
             const QJsonObject request = *std::exchange(m_sent, std::nullopt);
-            if (request.value(kText).toString().size() <= kLongest && lasts(line)) {
+            if (request.value(kText).toString().size() <= kLongest && !m_outdated && lasts(line)) {
                 m_recent.prepend({request, line});
                 m_recent.resize(std::min(m_recent.size(), kRemembered));
             }
@@ -134,6 +149,7 @@ void WorkerHelper::broken(IndexProblem problem, const QString &detail, bool hung
 
 void WorkerHelper::discard() {
     m_deadline.stop();
+    m_idle.stop();
     m_sent.reset();
     if (QProcess *process = std::exchange(m_process, nullptr)) {
         process->disconnect(this);

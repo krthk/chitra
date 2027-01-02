@@ -268,7 +268,8 @@ Its life, one question at a time and what happens when it breaks are the rules o
   description comes for 90 seconds (`SERVE_IDLE_SECONDS`), a wait in `select()` that takes no CPU time. It also ends when its input
   closes, which the kernel sees to however the app ends: a SIGKILL too, and also through `uv`, whose child it is.
   Should it hang by then, and not look, a thread that waits for the other end of its output to close ends it.
-  Quitting kills it with its process group; it has nothing to lose.
+  Quitting kills it with its process group; it has nothing to lose. One that hangs without a question, while its model loads say,
+  is killed after 120 seconds (`kMostIdle`), and nobody is told: the next question starts another.
 - **What it does:** a description in, its vector out. The app filters and ranks.
 - **One at a time:** a newer description replaces the one that waits, and is sent when the answer to the one the helper has
   arrives (unless it is the same). Leaving a search doesn't stop the helper. The last 32 answers are remembered, so
@@ -381,7 +382,8 @@ weights that are on the disk already, and says how.
 `chitra search --text … --check` and `check` of the MCP `search` tool. `CheckHelper` (`src/workerhelper.*`) runs `check --serve`
 by the rules of [the description helper](#the-description-helper-561), of which the two share all but the question and what
 counts as an answer: one p or null for each photo asked about. An answer with a null isn't remembered, as that photo's
-image may arrive. `WorkerHelper::startEarly()` loads the model before the first question is known, for the window.
+image may arrive. `WorkerHelper::startEarly()` loads the model before the first question is known, for the window; an error
+it reports while no question waits is told with `failedUnasked()`.
 `chitra mcp` keeps one for the next searches. `chitra search` has one for its single question, so that
 a worker that hangs is given up on after 60 seconds, and all its processes end: `check` is a `uv` within a `uv`.
 
@@ -664,10 +666,11 @@ recording has that line too, and one for each check that was answered. A newer s
 check with the search.
 
 After two checks in a row without an answer (too slow, or failed), or at once if the reader isn't there, no search is checked
-until the switch is turned off and on or the app restarts. An answer starts the count again; a full GPU and a check that was dropped don't count.
+until the switch is turned off and on or the app restarts. That the reader isn't there counts also when the checker says so before
+it is asked anything ("Search not checked: …"). An answer starts the count again; a full GPU and a check that was dropped don't count.
 
 A search that an index run has start over (`runAgain()`) does so at once if it waits for its check, so it waits for one. The same
-search again asks the same question, which the helper remembers. Going back to a search, or a
+search again asks the same question, which the helper remembers until the catalog or the index changes (`WorkerHelper::forget()`). Going back to a search, or a
 sync, shows its result as it is, without another check.
 
 ## People in the app (#466)
